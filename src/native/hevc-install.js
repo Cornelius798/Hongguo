@@ -52,13 +52,23 @@ function psQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
 }
 
-// 本机有没有 HEVC 扩展：Get-AppxPackage 查包名。exec 失败时抛错，由调用方定性。
+// 本机有没有 HEVC 扩展：Get-AppxPackage 查包名。先查当前用户；查不到再查
+// -AllUsers（提权装到管理员名下的包，当前用户查不到时会漏掉）。
+// 两路都调不通才抛错（调用方定性为 unknown，不安装）；一路通了但没包即未装。
 async function isPackagePresent({ execFn = defaultExecFile } = {}) {
-  const { stdout } = await execFn('powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command',
-      `Get-AppxPackage -Name ${PACKAGE_NAME} | Select-Object -ExpandProperty Name`],
-    { timeout: DETECT_TIMEOUT_MS, windowsHide: true });
-  return String(stdout || '').toLowerCase().includes(PACKAGE_NAME.toLowerCase());
+  let sawSuccess = false;
+  for (const scope of ['', '-AllUsers']) {
+    try {
+      const { stdout } = await execFn('powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command',
+          `Get-AppxPackage ${scope ? `${scope} ` : ''}-Name ${PACKAGE_NAME} | Select-Object -ExpandProperty Name`],
+        { timeout: DETECT_TIMEOUT_MS, windowsHide: true });
+      sawSuccess = true;
+      if (String(stdout || '').toLowerCase().includes(PACKAGE_NAME.toLowerCase())) return true;
+    } catch (_) { /* 这一路查不到就试下一路（-AllUsers 没权限时也会报错） */ }
+  }
+  if (!sawSuccess) throw new Error('HEVC 检测失败：Get-AppxPackage 两路均未返回');
+  return false;
 }
 
 // 静默安装随包 .appx（微软签名包、按用户安装，一般不用管理员）。
@@ -71,7 +81,8 @@ async function installAppx(appxPath, { execFn = defaultExecFile } = {}) {
   return true;
 }
 
-// 设置里记“已处理过”（装完并提示过，或已弹过 App Installer），下次启动不再打扰。
+// 设置里记“已处理过”（装完并提示过，或已弹过 App Installer）；
+// 只用来拦重复弹 App Installer，不拦静默重装（见 ensure 里的 promptedBefore）。
 function markPrompted(settings, saveSettings) {
   try {
     const next = {
@@ -109,16 +120,16 @@ async function ensureHevcExtension(deps = {}) {
     }
     if (present) return { status: 'already-installed' };
 
-    // 之前已处理过（装完提示过，或已弹过 App Installer）就不再打扰。
+    // prompted 只记“已弹过 App Installer / 已提示过重启”，不再拦静默重装：
+    // 上次没装上不代表这次装不上（上次 App Installer 可能没点完）；包还在缺
+    // 就每次启动都静默试一次，成功了再提示重启。
     let settings = {};
     try {
       settings = getSettings() || {};
     } catch (_) {
       settings = {};
     }
-    if (settings.hevc_extension && settings.hevc_extension.prompted) {
-      return { status: 'already-handled' };
-    }
+    const promptedBefore = Boolean(settings.hevc_extension && settings.hevc_extension.prompted);
 
     const appxPath = resolveAppx ? resolveAppx() : null;
     if (!appxPath || !fs.existsSync(appxPath)) {
@@ -132,6 +143,11 @@ async function ensureHevcExtension(deps = {}) {
     } catch (error) {
       const detail = error && error.message ? error.message : String(error);
       log(`HEVC 静默安装失败：${detail}，改用 App Installer 打开`);
+      // 之前已弹过 App Installer 就不再重复弹窗：只静默重试，不打扰。
+      if (promptedBefore) {
+        log('HEVC 安装失败：之前已弹过 App Installer，本次不再重复打开');
+        return { status: 'failed', error: 'install-failed' };
+      }
       // 3）退到 App Installer：用系统默认方式打开 .appx，让用户点一下安装。
       let opened = false;
       try {

@@ -435,7 +435,8 @@
   color: #c9ccd1;
   background: #20211f;
   text-align: center;
-  padding: 20px;
+  /* 底部留出控制条高度：窗口矮、舞台短时，居中的提示内容也不与底部控制条重叠。 */
+  padding: 20px 20px 88px;
 }
 
 .player-placeholder p {
@@ -842,7 +843,10 @@
    视频宽高 100% + object-fit:contain。
    最大化/全屏时同样归零，不露缝。
    横屏/竖屏、最大化/窗口化共用同一套规则。顶栏与选集面板均为悬浮层，不挤占视频空间。 */
-.player-container.watch-mode { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
+.player-container.watch-mode { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; height: 100%; }
+/* height:100% 是关键：.main-content 是块级滚动容器，子级的 flex:1 不生效；
+   没它时横屏 watch-mode 的容器高度只剩内容高，未加载视频时舞台塌成约 150px
+   的顶部一条，占位提示与底部控制条挤在一起重叠。纵屏早有同款规则（上文）。 */
 .player-container.watch-mode .player-viewing-layout { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
 .player-container.watch-mode .player-floating-slot { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .player-container.watch-mode .player-stage:not(:fullscreen) { flex: 1; min-height: 0; width: 100%; height: auto; aspect-ratio: auto; max-height: none; margin-bottom: 0; border-radius: 0; background: transparent; }

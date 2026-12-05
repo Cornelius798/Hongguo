@@ -59,7 +59,7 @@ export default function ReleaseNotesList() {
 
   const openReleases = async () => {
     try {
-      const result = await window.electronAPI.openExternalUrl('https://github.com/yuchen0x1/HongGuo-PC/releases');
+      const result = await window.electronAPI.openExternalUrl('https://github.com/Cornelius798/Hongguo/releases');
       if (result?.success === false) throw new Error(result.error || '无法打开浏览器');
     } catch { /* 打开失败静默：入口按钮仍可重试 */ }
   };

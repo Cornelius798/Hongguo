@@ -109,5 +109,15 @@ const { mount } = require('./check-player-resume.cjs');
   ranges.episode(20); await ranges.flush();
   assert.equal(ranges.button('下载后10集').props.disabled, true);
   ranges.unmount();
+  // 1.0.3 回归：剧库卡片集数以登记的 total 为准。列表项不带 episodes 数组，
+  // 旧算法只读 episodes.length，永远是 0，卡片写“共 0 集”（详情页明明 99 集）。
+  const counted = mount({ props: { target: null }, apiOverrides: {
+    getSeriesList: async () => [{ series_id: 'A', series_title: '聚宝仙盆之杂灵根才是真BOSS', total: 99, cover: '' }],
+  } });
+  await counted.flush();
+  await counted.flush();
+  assert.ok(counted.text().includes('共 99 集'), 'library card must show the registered episode total');
+  assert.equal(counted.text().includes('共 0 集'), false, 'library card must not claim zero episodes');
+  counted.unmount();
   console.log('PASS library waits for intent; explicit playback, management, cleanup and permanent record removal');
 })().catch(error => { console.error(error); process.exitCode = 1; });

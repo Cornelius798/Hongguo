@@ -35,6 +35,18 @@ const NOT_WIRED = (what) => ({ success: false, error: `${what}未接线` });
 const APP_ID = 'io.github.Cornelius798.Hongguo';
 const RELEASE_NOTES = [
   {
+    version: '1.0.3',
+    date: '2026-12-06',
+    notes: [
+      '修复：详情页点“立即播放”直接进独立播放页，不再跳到剧库网格。',
+      '修复：HEVC-only 的集自动走 H.265→H.264 转码播放，不再卡在“只有 HEVC 片源”；提示卡上加了“转码后播放”。',
+      '修复：横屏播放页视频铺满窗口，提示不再与控制条重叠。',
+      '移除：顶栏 QQ 群入口与上游发布页/参考链接。',
+      '修复：剧库卡片集数按登记集数显示，不再是“共 0 集”。',
+      '修复：点 X 默认真正退出应用，任务管理器不再残留进程；转码子进程随主进程一起退出。',
+    ],
+  },
+  {
     version: '1.0.0',
     date: '2026-12-05',
     notes: [
@@ -452,7 +464,7 @@ function createAdapter(deps) {
       name: 'Hongguo',
       productName: 'Hongguo',
       brand: '红果',
-      version: (() => { try { return app.getVersion(); } catch (_) { return '1.0.2'; } })(),
+      version: (() => { try { return app.getVersion(); } catch (_) { return '1.0.3'; } })(),
       appId: APP_ID,
       platform: process.platform,
       arch: process.arch,
@@ -1205,10 +1217,16 @@ function createAdapter(deps) {
     }
     const streaming = result.streaming || {};
     if (!streaming.ready || !streaming.planKey) {
+      // 流式计划建不起来不是编解码问题：片源已取到，只是缺 spadeA/计划失败，
+      // 不能谎报 NO_COMPATIBLE_SOURCE（会误触“只有 HEVC 片源”卡片并跳过下载
+      // 兜底）。用独立码 STREAM_NOT_READY 走通用恢复：下载整集后本地播。
+      const planError = String(result.streaming?.error || '');
       return {
         success: false,
-        error: result.streaming?.error || '该片源不支持流式播放（需整集解密路径，当前版本未接）',
-        code: 'NO_COMPATIBLE_SOURCE',
+        error: planError === 'not eligible for streaming'
+          ? '本集不支持在线流式播放，将尝试下载后播放'
+          : (planError || '该片源不支持在线流式播放，将尝试下载后播放'),
+        code: 'STREAM_NOT_READY',
       };
     }
     const plan = streamingPlayback_getPlan(streaming.planKey);
@@ -1586,6 +1604,12 @@ function createAdapter(deps) {
     if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
   }
 
+  // 退出清理（before-quit 调）：取消在途转码、杀掉 ffmpeg 子进程。
+  // 不进 handlers——渲染层无权调它，只由主进程退出流程调。
+  function shutdown() {
+    try { transcode.cancelAllTranscodes(); } catch (_) { /* 退出清理失败不阻塞退出 */ }
+  }
+
   const handlers = {
     // 设置 / 账号
     getSettings, saveSettings, testProxy,
@@ -1640,6 +1664,7 @@ function createAdapter(deps) {
     handlers,
     pollDownloads,
     stopPolling,
+    shutdown,
     mediaAccess,
     getBossKeyController: () => state.bossKey,
     _internals: { state, getSettings: readSettings, writeSettings },

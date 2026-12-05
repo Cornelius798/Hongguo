@@ -42,8 +42,12 @@ const rejectsPlaybackSource = result => /^(?:DEVICE_REGISTRATION_FAILED|BUSINESS
     && /^(?:DEVICE_REGISTRATION_FAILED|HTTP_(?:403|429)|BUSINESS_REJECTED|SECURITY_BLOCKED)$/.test(item.code));
 // Every quality asks for the same complete model; a different tier cannot repair an empty response.
 const stopsQualityFallback = result => result?.cancelled === true || result?.code === 'ERR_CANCELED' || rejectsPlaybackSource(result)
-  || result?.code === 'EMPTY_RESPONSE' || result?.code === 'NO_COMPATIBLE_SOURCE' || Array.isArray(result?.sources)
+  || result?.code === 'EMPTY_RESPONSE' || result?.code === 'NO_COMPATIBLE_SOURCE' || result?.code === 'STREAM_NOT_READY'
+  || Array.isArray(result?.sources)
     && result.sources.some(item => item.source === 'app' && item.code === 'EMPTY_RESPONSE');
+// 渲染层编解码探测只在启动时上报一次（见 Player 挂载 effect）：canPlayType 的
+// 真值进主进程后，取流侧才知道本机到底能不能播 HEVC。
+let codecProbeReported = false;
 const PLAYBACK_PREFERENCES_KEY = 'hongguo:playback-preferences';
 const readPlaybackPreferences = () => {
   let saved;
@@ -241,6 +245,11 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
   const loadedMediaRef = useRef(null);
   const autoCompatAttemptRef = useRef(null);
   const autoCompatExhaustedRef = useRef(null);
+  const tryAutoCompatRef = useRef(null); // recoverOnlineFailure 经此触发自动转码（定义在后，回调时已赋值）
+  const codecAutoTranscodeRef = useRef(null);
+  // 编解码失败触发过的自动转码（`${seriesId}:${vidIndex}`）：resetPlayback 会
+  // 清 autoCompatAttemptRef 并递增 mediaVersion，不能拿它们当“只试一次”的账；
+  // 这个 ref 只在切集/切剧/转码成功时清，保证同一集同一轮失败只自动试一次。
   const reconnectAttemptRef = useRef(null);
   const onlineSourceRef = useRef(null);
   const onlineRecoveryPlayedRef = useRef(null);
@@ -503,6 +512,14 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
     if (code === 'NO_COMPATIBLE_SOURCE') {
       intent.submitting = false;
       fallbackRef.current = null;
+      // 但“只有 HEVC 片源”不能是死胡同：扩展没装上时自动走 H.265→H.264 转码兜底。
+      // 同一集只自动试一次（codecAutoTranscodeRef 记账）：转码失败后回到提示卡，
+      // 不循环重取；用户关了自动兼容时不自动试，卡片上的“转码后播放”可手动试。
+      const codecKey = `${selectedSeriesRef.current}:${ep.vid_index}`;
+      if (codecAutoTranscodeRef.current !== codecKey) {
+        codecAutoTranscodeRef.current = codecKey;
+        tryAutoCompatRef.current?.(ep.vid_index);
+      }
       return;
     }
     try {
@@ -583,6 +600,12 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
   const reconnectOnceRef = useRef(() => false);
   useEffect(() => {
     mountedRef.current = true;
+    // 启动时上报一次渲染层编解码能力（canPlayType 真值）：之前只在切换软解/
+    // 点软解按钮时才上报，主进程在首次播放前永远不知道本机到底能不能播 HEVC。
+    if (!codecProbeReported) {
+      codecProbeReported = true;
+      if (typeof reportCodecCapability === 'function') reportCodecCapability();
+    }
     return () => { mountedRef.current = false; };
   }, []);
 
@@ -1013,6 +1036,7 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
         compatRequestRef.current = null;
         if (res && res.success) {
           loadedMediaRef.current = null;
+          codecAutoTranscodeRef.current = null; // 转码成了：同集再遇编解码失败可再自动试一次
           // A fast same-URL result can be batched with the loading state; restore the DOM source explicitly.
           if (videoRef.current) { videoRef.current.src = res.url; videoRef.current.load(); }
           setCompatMap((prev) => ({ ...prev, [vidIndex]: res.url }));
@@ -1073,6 +1097,7 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
     }
     startCompatPlay(vidIndex, force);
   }, [activeSeriesId, autoCompat, compatMap, startCompatPlay]);
+  tryAutoCompatRef.current = tryAutoCompat;
 
   useEffect(() => {
     if (needsCompat && playbackRequested && !playbackError && !onlineProgress) tryAutoCompat(currentIndex);
@@ -1258,6 +1283,7 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
       fallbackAttemptRef.current = null;
       reconnectAttemptRef.current = null;
       autoCompatExhaustedRef.current = null;
+      codecAutoTranscodeRef.current = null; // 切集：新一集的编解码失败可再自动试一次转码
       if (!usableLocal(ep, String(activeSeriesId))) {
         startOnlinePlay(vidIndex, resumeAt, false, autoplay);
         return;
@@ -1815,6 +1841,7 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
     prefetchRejectedRef.current = false;
     fallbackAttemptRef.current = null;
     rejectedLocalRef.current = null;
+    codecAutoTranscodeRef.current = null; // 切剧：新剧的编解码失败可再自动试一次转码
     onSeriesSelected?.(String(sid));
     pendingTargetRef.current = null;
     reconnectAttemptRef.current = null;
@@ -1861,6 +1888,9 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
         if (cancelled) return;
         const wanted = target?.seriesId && list.find(s => String(s.series_id) === String(target.seriesId));
         const selected = wanted || [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+        // 点播目标（浏览/搜索页“立即播放”）直接进独立播放页，不停在剧库网格：
+        // 旧 target 已被 onSeriesSelected 消费成 autoplay:false，重挂载时不重复进。
+        if (wanted && target.autoplay !== false) enterWatchMode();
         if (selected) await switchSeries(selected.series_id, wanted ? target.vidIndex : 0, !!(wanted && target.resume), !!wanted && target.autoplay !== false && navigation === navigationVersion.current);
         else setLoading(false);
       } catch (e) {
@@ -2153,7 +2183,9 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
                 const sid = String(s.series_id);
                 const title = s.series_title || '—';
                 const dl = downloadedMap[sid];
-                const total = (s.episodes || []).length || dl?.total || 0;
+                // 集数以剧库登记的 total 为准：列表项不带 episodes 数组，
+                // 只读 episodes.length 时永远是 0（“共 0 集”即由此来）。
+                const total = Number(s.total) || (s.episodes || []).length || dl?.total || 0;
                 const isActive = sid === String(activeSeriesId);
                 const percent = dl && total > 0 ? Math.max(0, Math.min(100, Math.round((dl.completed / total) * 100))) : 0;
                 return (
@@ -2481,6 +2513,7 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
                   <p className="player-codec-error-body">{t('这台电脑暂时播不了 HEVC 编码。开启软解码即可播放，画质不变；也可以安装免费的 HEVC 扩展。')}</p>
                   <div className="player-placeholder-actions">
                     <button className="btn btn-primary" onClick={retryWithSoftwareDecode}>{t('开启软解并播放')}</button>
+                    {!mobile && current?.vid && !current.locked && <button className="btn btn-outline" onClick={() => startCompatPlay(currentIndex, true, true)}>{t('转码后播放')}</button>}
                     <button className="btn btn-outline" onClick={openHevcExtension}>{t('安装 HEVC 扩展')}<ExternalLink size={14} /></button>
                   </div>
                 </div>

@@ -55,7 +55,8 @@ function getDefaultSettings(app) {
     proxy_username: '',
     proxy_password: '',
     // 点关闭按钮时收进系统托盘后台运行（下载不中断），而非直接退出。
-    close_to_tray: true,
+    // 默认关闭：点 X 必须是真退出（任务管理器零残留）；只在设置里明确开启时收托盘。
+    close_to_tray: false,
   };
 }
 

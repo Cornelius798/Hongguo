@@ -221,10 +221,12 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null; });
   mainWindow.on('maximize', () => adapter?.emit('window-maximize-changed', true));
   mainWindow.on('unmaximize', () => adapter?.emit('window-maximize-changed', false));
-  // 关闭按钮：close_to_tray 开时收进托盘（下载不中断），否则走退出流程。
+  // 关闭按钮：close_to_tray 明确开启时才收进托盘（下载不中断），默认直接退出。
+  // 旧默认是收托盘（设置缺失即 true），点 X 后主进程/渲染进程/托盘全留着，
+  // 任务管理器里剩一串 Hongguo 进程——用户要求点 X 必须是真退出，一个不留。
   mainWindow.on('close', (event) => {
-    let closeToTray = true;
-    try { closeToTray = store.getSettings()?.close_to_tray !== false; } catch (_) { /* 默认收托盘 */ }
+    let closeToTray = false;
+    try { closeToTray = store.getSettings()?.close_to_tray === true; } catch (_) { /* 默认直接退出 */ }
     const action = resolveCloseAction({ platform: process.platform, quitReady: quitting, closeToTray });
     if (action === 'hide') {
       event.preventDefault();
@@ -407,6 +409,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   quitting = true;
   try { adapter?.stopPolling(); } catch (_) { /* 忽略 */ }
+  try { adapter?.shutdown(); } catch (_) { /* 退出清理失败不阻塞退出 */ }
   try { adapter?.getBossKeyController()?.dispose(); } catch (_) { /* 忽略 */ }
   try { tray?.destroy(); } catch (_) { /* 忽略 */ }
   try { service.shutdown(); } catch (_) { /* 退出清理失败不阻塞退出 */ }

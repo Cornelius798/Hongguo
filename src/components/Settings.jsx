@@ -112,7 +112,7 @@ function SettingsPage({ active = true, preview = false, appInfo = null }) {
     const version = ++readVersion.current;
     const modeVersion = pictureModeRequest.current.version;
     try {
-      const fresh = { download_quality: 'auto', picture_in_picture_mode: 'custom', close_to_tray: true, ...await window.electronAPI.getSettings() };
+      const fresh = { download_quality: 'auto', picture_in_picture_mode: 'custom', close_to_tray: false, ...await window.electronAPI.getSettings() };
       if (version !== readVersion.current) return;
       setSettings(prev => {
         if (!prev) return fresh;
@@ -442,9 +442,9 @@ function SettingsPage({ active = true, preview = false, appInfo = null }) {
         <div className="settings-group">
           <span className="settings-label">关闭按钮</span>
           <label className="proxy-switch-row">
-            <input type="checkbox" aria-label="关闭时最小化到系统托盘" checked={settings.close_to_tray !== false}
+            <input type="checkbox" aria-label="关闭时最小化到系统托盘" checked={settings.close_to_tray === true}
               onChange={event => update('close_to_tray', event.target.checked)} />
-            <span className="proxy-switch-text">关闭时最小化到系统托盘<em>默认开启。点右上角关闭按钮后窗口收进托盘，应用继续在后台运行（下载不断）；点击托盘图标恢复窗口，右键托盘图标可退出应用。保存后生效。</em></span>
+            <span className="proxy-switch-text">关闭时最小化到系统托盘<em>默认关闭，点右上角关闭按钮直接退出应用（任务管理器不留进程）。开启后窗口收进托盘，应用继续在后台运行（下载不断）；点击托盘图标恢复窗口，右键托盘图标可退出应用。保存后生效。</em></span>
           </label>
         </div>
       </section>
@@ -503,12 +503,6 @@ function SettingsPage({ active = true, preview = false, appInfo = null }) {
             <option value="official">时间轴弹幕</option><option value="comments">本集评论（备用）</option>
           </select>
           <p className="settings-hint">切换立即生效，仅请求所选来源。时间轴弹幕跟随视频进度；本集评论依次展示，与视频时间无对应。两种来源共用显示偏好。</p>
-          <button type="button" className="btn btn-outline btn-sm" onClick={async () => {
-            try {
-              const result = await window.electronAPI.openExternalUrl('https://github.com/dawei233/hongguo-drama');
-              if (result?.success === false) throw new Error(result.error || '来源链接打开失败');
-            } catch (error) { setSaveError(error.message || '来源链接打开失败'); }
-          }}>弹幕实现参考 dawei233/hongguo-drama（GPL-3.0）</button>
         </div>
         <div className="settings-group" {...anchorProps('download')}>
           <label className="settings-label">下载目录</label>

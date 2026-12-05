@@ -182,6 +182,10 @@ export default function App() {
     return window.electronAPI.onNavigate((data) => {
       if (!data || !data.page) return;
       if (data.payload) setPlayerTarget({ ...data.payload, ts: Date.now() });
+      // 点播导航（playSeries）必须直接进独立播放页：只切 page 不置 watchMode
+      // 会停在剧库网格（播放已起、画面在网格后头）。侧栏/命令面板的裸 navigate
+      // 不带 payload，不走这里，进剧库仍是网格。
+      if (data.page === 'player' && data.payload) setWatchMode(true);
       navigate(data.page);
     });
   }, []);
