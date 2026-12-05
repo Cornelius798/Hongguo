@@ -1,0 +1,64 @@
+{
+  "build": {
+    "appId": "io.github.Cornelius798.Hongguo",
+    "asar": true,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "profile_default.json",
+      "profile_default.json.sig",
+      "dist-react/**/*",
+      "src/core/**/*",
+      "src/store.js",
+      "!src/core/**/*.test.cjs",
+      "!src/core/fixtures/**/*",
+      "!src/core/hongguo-cancellation-fixture.cjs"
+    ],
+    "portable": {
+      "artifactName": "${productName}-${version}-win-x64-portable.${ext}"
+    },
+    "productName": "Hongguo",
+    "win": {
+      "requestedExecutionLevel": "asInvoker",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "portable"
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "axios": "1.20.0",
+    "openhongguo": "0.4.1"
+  },
+  "description": "Hongguo — 红果短剧播放与下载（Phase 0：脚手架 + 引擎底子）",
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "44.11.5",
+    "electron-builder": "26.15.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "vite": "^5.4.11"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "homepage": "https://github.com/Cornelius798/Hongguo",
+  "license": "GPL-3.0",
+  "main": "main.js",
+  "name": "hongguo-downloader",
+  "scripts": {
+    "build:portable": "npm run build:react && electron-builder --win portable --x64 --publish never",
+    "build:react": "vite build",
+    "dev": "vite",
+    "start": "electron .",
+    "test": "node scripts/test.cjs"
+  },
+  "version": "1.0.0"
+}

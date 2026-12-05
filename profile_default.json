@@ -1,0 +1,114 @@
+{
+  "catalog": {
+    "site_origin": "https://hongguoduanju.com"
+  },
+  "danmaku": {
+    "comment_api": "https://api5-normal-sinfonlineb.fqnovel.com/novel/commentapi/comment/list/{vid}/v1/",
+    "comment_ua": "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
+  },
+  "djapi": {
+    "play_api": "https://djapi.999888456.xyz/api/hongguo/play",
+    "referer": "https://novel.snssdk.com/"
+  },
+  "issued_at": "2026-12-04T22:35:37Z",
+  "max_app_version": "",
+  "min_app_version": "2.0.10",
+  "openhongguo": {
+    "device_resets": 2,
+    "play_url_expiry_margin_ms": 300000,
+    "retry_attempts": 1,
+    "timeout_ms": 15000
+  },
+  "playback": {
+    "allowed_media_domains": [
+      "qznovelvod.com",
+      "fqnovelvod.com",
+      "douyinvod.com"
+    ],
+    "allowed_video_info_domains": [
+      "snssdk.com"
+    ],
+    "app_api_base": "https://api5-normal-sinfonlineb.fqnovel.com",
+    "codec_negotiation": {
+      "enabled": true,
+      "fallback_codec_type": "0",
+      "fallback_force_codec": "h264",
+      "target_codec_type": "1"
+    },
+    "device_query": {
+      "ac": "wifi",
+      "aid": "8662",
+      "app_name": "novelread",
+      "channel": "update_64",
+      "compliance_status": "0",
+      "device_brand": "Redmi",
+      "device_platform": "android",
+      "device_type": "25053RT47C",
+      "dpi": "520",
+      "dragon_device_type": "phone",
+      "host_abi": "arm64-v8a",
+      "is_android_pad_screen": "0",
+      "language": "zh",
+      "manifest_version_code": "71332",
+      "need_personal_recommend": "1",
+      "os": "android",
+      "os_api": "36",
+      "os_version": "16",
+      "player_so_load": "1",
+      "pv_player": "71332",
+      "resolution": "1280*2772",
+      "ssmix": "a",
+      "update_version_code": "71332",
+      "version_code": "71332",
+      "version_name": "7.1.3.32"
+    },
+    "medusa_v5": {
+      "env_version": "v04.10.03.04-bugfix",
+      "field21_status": 312,
+      "license": "646637794",
+      "sdk_code": 67764992,
+      "sdk_version": "v04.10.03-ml-android",
+      "state_json": "{\"cmr\":16777216,\"cmr2\":16777216,\"un_h\":11,\"vpn\":0,\"kd\":0,\"dyn\":\"\",\"do\":1,\"tk\":true}"
+    },
+    "mobile_ua": "okhttp/4.12.0",
+    "multi_video_api": "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/",
+    "playback_device": {
+      "manifest_version_code": "74332",
+      "pv_player": "74332",
+      "update_version_code": "74332",
+      "version_code": "74332",
+      "version_name": "7.4.3.32"
+    },
+    "playback_ua": "com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)",
+    "player_api": "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1",
+    "preload_video_api": "https://reading.snssdk.com/novel/player/multi_video_model/preload/v1",
+    "register": {
+      "app_version": "7.3.9.32",
+      "device_brand": "Redmi",
+      "device_model": "25053RT47C",
+      "sdk_version": "3.7.0-rc.34-fanqie-xiaoshuo",
+      "sig_hash": "56a962410c494bbaf0b58dba20cae56f",
+      "version_code": 73932
+    },
+    "register_ua": "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)",
+    "register_url": "https://log5-applog-lf.fqnovel.com/service/2/device_register/?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1",
+    "route_order": [
+      "openhongguo",
+      "sdk",
+      "app",
+      "djapi",
+      "web"
+    ],
+    "search_api": "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",
+    "search_ua": "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)",
+    "single_video_apis": [
+      "https://api5-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/",
+      "https://api5-normal-sinfonlinec.fqnovel.com/novel/player/video_model/v1/"
+    ],
+    "tab_video_api": "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/",
+    "video_detail_api": "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_detail/v1/",
+    "video_ua": "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
+  },
+  "profile_version": "2026.12.05-1",
+  "schema_version": 1
+}
