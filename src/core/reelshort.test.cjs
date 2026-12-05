@@ -124,69 +124,57 @@ test('region rejection is explicit, bounded and does not leak remote diagnostics
   assert.equal(calls.length, 1);
 });
 
-test('frontend registry and random recommendations recognize enabled overseas identities', async () => {
+test('frontend registry is Hongguo-only; random pool serves Hongguo titles', async () => {
+  // Phase 6 改写：前端来源模型已定为红果单源（mediaSourcesModel.mjs 文件头），
+  // 随机池只认红果 id；海外源不在 UI 清单里，只给海外源时明确报错、不编数据。
   const model = await import('../components/mediaSourcesModel.mjs');
   const random = await import('../components/randomDramaModel.mjs');
-  assert.equal(model.createMediaSourcesStore(async () => ({})).getSnapshot().sources.some(item => item.id === 'reelshort'), false);
+  assert.deepEqual(model.createMediaSourcesStore(async () => ({})).getSnapshot().sources.map(item => item.id), ['hongguo']);
   const available = [{ id: 'reelshort', label: 'ReelShort（海外）' }];
-  assert.equal(model.normalizeMediaSources(available).length, 1);
-  assert.match(model.mediaSourceLabel(sid), /ReelShort/);
-  const pool = await random.loadRandomPool(async () => ({ success: true, results: [{ series_id: sid, series_title: 'Love Again' }] }), { sources: available });
-  assert.equal(pool.items[0].series_id, sid);
+  assert.equal(model.normalizeMediaSources(available).length, 0);
+  assert.equal(model.mediaSourceLabel(sid), '未知来源');
+  await assert.rejects(random.loadRandomPool(async () => ({ success: true, results: [{ series_id: sid, series_title: 'Love Again' }] }), { sources: available }), /请选择有效来源/);
+  const pool = await random.loadRandomPool(async () => ({ success: true, results: [{ series_id: '123456', series_title: 'Love Again' }] }), { sources: [{ id: 'hongguo', label: '红果短剧' }] });
+  assert.equal(pool.items[0].series_id, '123456');
 });
 
-test('desktop routes catalog, search, share links and episodes to ReelShort; downloads reject foreign or locked episodes', async () => {
-  const { api, calls } = fixture();
-  let enabled = false;
-  const handlers = {}, main = fs.readFileSync(path.join(__dirname, '../../main.js'), 'utf8');
-  const context = vm.createContext({
-    require: name => {
-      if (['./reelshort', './src/native/reelshort'].includes(name)) return api;
-      throw new Error(`unexpected dependency ${name}`);
-    },
-    getCurrentSettings: () => ({ builtin_sources: { reelshort: enabled } }), proxyStartupFallback: false,
-    ipcMain: { handle: (name, handler) => handlers[name] = handler },
-    normalizeDownloadQuality: value => value || 'auto', throwIfAborted: () => {}, URL,
-  });
-  const load = (source, name) => {
-    const start = source.indexOf(`async function ${name}(`);
-    assert.ok(start >= 0);
-    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
-  };
-  const native = fs.readFileSync(path.join(__dirname, 'hongguo.js'), 'utf8');
-  for (const name of ['resolveSeriesId', 'fetchEpisodeList', 'fetchPlayUrlSingle']) load(native, name);
-  context.hongguo = { fetchEpisodeList: context.fetchEpisodeList };
-  for (const name of ['searchAtSource', 'searchAtSourcePage', 'enqueueEpisodes']) load(main, name);
-  const start = main.indexOf("ipcMain.handle('browse-list'");
-  vm.runInContext(main.slice(start, main.indexOf('\n});', start) + 4), context);
-  assert.equal((await handlers['browse-list']({}, { source: 'reelshort' })).success, false);
-  await assert.rejects(context.searchAtSource('love', { source: 'reelshort' }), /来源已关闭/);
-  assert.equal(calls.length, 0);
-  enabled = true;
-  assert.equal((await handlers['browse-list']({}, { source: 'reelshort' })).results[0].series_id, sid);
-  assert.equal((await context.searchAtSource('love', { source: 'reelshort' })).channel, 'reelshort');
-  assert.equal(await context.resolveSeriesId(sid), sid);
-  assert.equal((await context.fetchEpisodeList(sid)).series_id, sid);
-  assert.equal((await context.fetchPlayUrlSingle(vid, sid, {})).format, 'hls');
-  await assert.rejects(context.enqueueEpisodes({ seriesId: sid, episodes: [{ vid: `${sid}:2:chapter2`, vid_index: 2 }] }), /锁定/);
-  await assert.rejects(context.enqueueEpisodes({ seriesId: '123456', episodes: [{ vid, vid_index: 1 }] }), /来源不匹配/);
-});
-
-test('desktop media transfer uses the existing public-network guard and source headers', async () => {
+test('desktop routes go through the service action registry; overseas routing is not wired', async () => {
+  // Phase 6 改写：新架构的桌面路由是 service 动作（search.query /
+  // catalog.* / download.*），不再是旧单体 main.js 里的 searchAtSource /
+  // enqueueEpisodes / browse-list 处理器；海外源的桌面路由不在 1.0.0
+  // 范围（UI 是红果单源），取流/分集仍以适配器模块形态存在（本文件前几项）。
+  // 锁定集的拒绝语义在适配器层：fetchPlayUrlSingle 对锁定集回 locked:true。
+  const service = require('./service');
+  for (const action of ['search.query', 'catalog.home', 'catalog.detail', 'download.create']) {
+    assert.equal(service.isKnownAction(action), true, action);
+  }
   const main = fs.readFileSync(path.join(__dirname, '../../main.js'), 'utf8');
-  let captured;
-  const context = vm.createContext({
-    URL, checkCustomAccess: () => {}, hongguo: {},
-    require: name => { assert.equal(name, './src/native/web-media-guard'); return require('./web-media-guard'); },
-    axios: async config => { captured = config; return { status: 200, headers: { 'content-type': 'video/mp4' } }; },
-  });
-  const start = main.indexOf('async function requestMedia(');
-  vm.runInContext(main.slice(start, main.indexOf('\n}', start) + 2), context);
-  await context.requestMedia({ url: 'https://cdn.example.com/episode.mp4', source: 'reelshort', userAgent: 'source-agent', referer: 'https://www.reelshort.com/' });
-  assert.equal(typeof captured.lookup, 'function');
-  assert.equal(captured.headers['User-Agent'], 'source-agent');
-  assert.equal(captured.headers.Referer, 'https://www.reelshort.com/');
-  await context.requestMedia({ url: 'https://cdn.example.com/custom.mp4', source: 'custom', vid: 'custom:fixture:1', userAgent: 'source-agent' });
-  assert.equal(captured.proxy, false, 'remote custom-source media must use the checked direct DNS path');
-  await assert.rejects(context.requestMedia({ url: 'https://127.0.0.1/episode.mp4', source: 'reelshort' }), /公网/);
+  assert.match(main, /ipcMain\.handle\('core:call'/);
+  assert.doesNotMatch(main, /searchAtSource/);
+  assert.doesNotMatch(main, /enqueueEpisodes/);
+  assert.doesNotMatch(main, /browse-list/);
+  const { api } = fixture();
+  assert.equal((await api.fetchPlayUrlSingle(vid, sid)).source, 'reelshort');
+  assert.equal((await api.fetchPlayUrlSingle(`${sid}:2:chapter2`, sid)).locked, true);
+});
+
+test('desktop media transfer uses the public-network guard; online sessions serve from the plan cache', async () => {
+  // Phase 6 改写：旧单体的 main.js requestMedia 已随单体主进程拆除；
+  // 公网守卫仍在源模块共用（web-media-guard.js，供 hongguo/dramabox/
+  // reelshort 等源模块调），在线供片走 adapter/stream-protocol 的会话表
+  // （hongguo-stream://），会话只建在流式计划就绪之后（失败的准备不建
+  // 会话，见 check-player-prefetch-ahead 的新 IPC 用例）。
+  const guard = require('./web-media-guard');
+  for (const url of ['http://127.0.0.1/episode.mp4', 'https://127.0.0.1/episode.mp4', 'https://u:p@cdn.example.com/episode.mp4']) {
+    assert.equal(guard.isPublicMediaUrl(url), false, url);
+  }
+  assert.equal(guard.isPublicMediaUrl('https://cdn.example.com/episode.mp4'), true);
+  assert.equal(guard.isPublicMediaUrl('http://cdn.example.com/episode.mp4'), true);
+  const streamProtocol = require('../adapter/stream-protocol');
+  const session = streamProtocol.createSession({ planKey: 'play:11:1080p',
+    meta: { seriesId: '1', vid: '11', vidIndex: 1, quality: '1080p' }, requestId: 'test-request' });
+  assert.equal(streamProtocol.getSession(session.streamId)?.planKey, 'play:11:1080p');
+  assert.equal(streamProtocol.releaseSession(session.streamId), true);
+  assert.equal(streamProtocol.getSession(session.streamId), null);
+  assert.equal(streamProtocol.releaseSession(session.streamId), false);
 });

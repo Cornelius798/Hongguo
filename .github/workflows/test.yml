@@ -1,0 +1,22 @@
+# Hongguo CI（Phase 6）：只跑 npm test，不做发版/打包/上传。
+# 用户已定：CI 要精简、要能变绿；npm test 全绿（622 用例）才放进来。
+# 旧库的 docker.yml / release-*.yml / upload-*.yml / frozen-*.yml 一律不要。
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test

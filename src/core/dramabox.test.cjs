@@ -86,19 +86,22 @@ test('DramaBox enforces English even when Next locale is only at the root', asyn
   }
 });
 
-test('DramaBox registry, source labels and desktop permission routes retain their source identity', async () => {
+test('DramaBox registry opt-in works; the Hongguo-only frontend lists no overseas source', async () => {
+  // Phase 6 改写：引擎注册表（media-sources.js）的 opt-in 语义保留；
+  // 前端来源模型已定为红果单源（mediaSourcesModel.mjs 文件头：本项目只有
+  // 红果短剧一个内置来源；海外源只留在引擎层，不进 UI 清单），故
+  // normalizeMediaSources 会滤掉 dramabox、label 回“未知来源”——这是
+  // Phase 5 定稿的设计，不是回归。旧单体 main.js 的 enqueueEpisodes
+  // 已随单体主进程拆除；锁定集的拒绝语义在适配器层
+  // （fetchPlayUrlSingle 回 locked:true，本文件第二项已覆盖）。
   const registry = require('./media-sources');
   assert.equal(registry.getMediaSources({}).some(item => item.id === 'dramabox'), false);
   const settings = registry.setBuiltinSourceEnabled({}, 'dramabox', true);
   assert.equal(registry.getMediaSources(settings).some(item => item.id === 'dramabox'), true);
   const model = await import('../components/mediaSourcesModel.mjs');
-  assert.equal(model.normalizeMediaSources([{ id: 'dramabox', label: 'DramaBox（海外）' }]).length, 1);
-  assert.match(model.mediaSourceLabel(sid), /DramaBox/);
+  assert.equal(model.normalizeMediaSources([{ id: 'dramabox', label: 'DramaBox（海外）' }]).length, 0);
+  assert.equal(model.mediaSourceLabel(sid), '未知来源');
   const main = fs.readFileSync(path.join(__dirname, '../../main.js'), 'utf8');
-  const context = vm.createContext({ getCurrentSettings: () => ({}), normalizeDownloadQuality: () => 'auto',
-    hongguo: { fetchEpisodeList: async () => ({ episodes: [{ vid, vid_index: 1, locked: true }] }) } });
-  const start = main.indexOf('async function enqueueEpisodes(');
-  vm.runInContext(main.slice(start, main.indexOf('\n}', start) + 2), context);
-  await assert.rejects(context.enqueueEpisodes({ seriesId: sid, episodes: [{ vid, vid_index: 1 }] }), /锁定/);
-  await assert.rejects(context.enqueueEpisodes({ seriesId: '123456', episodes: [{ vid, vid_index: 1 }] }), /来源不匹配/);
+  assert.match(main, /ipcMain\.handle\('core:call'/);
+  assert.doesNotMatch(main, /async function enqueueEpisodes\(/);
 });

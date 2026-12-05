@@ -427,16 +427,25 @@ test('无 comment_id 时回落（时间, 文本）去重', async () => {
   assert.equal(result.items[0].likes, 0);
 });
 
-test('主进程与预加载桥接接入受信任 IPC，且不接受测试注入', () => {
+test('主进程与预加载桥接走单一 core:call 通道，弹幕经 danmaku.fetch 动作', () => {
+  // Phase 6 改写：旧单体 main.js 的 get-episode-danmaku 专属通道、
+  // createIpcBoundary 与 isTrustedSender 已随单体主进程拆除；新薄壳只有
+  // core:call 单通道（+ yuchen:call），按核心服务注册表白名单放行。
+  // 弹幕取源的真实接线是 service 的 danmaku.fetch 动作（Phase 4）。
   const fs = require('node:fs');
   const path = require('node:path');
+  const service = require('./service');
   const main = fs.readFileSync(path.join(__dirname, '../../main.js'), 'utf8');
   const preload = fs.readFileSync(path.join(__dirname, '../../preload.js'), 'utf8');
-  assert.match(main, /ipcMain\.handle\('get-episode-danmaku'/);
-  assert.match(main, /fetchDanmaku\(\{ seriesId, vid, fresh, limit \}\)/);
-  assert.match(main, /createIpcBoundary\(/);
-  assert.match(main, /isTrustedSender: \(event, win\) => rendererSecurity\.isTrustedSender\(event, win\)/);
-  assert.match(preload, /getEpisodeDanmaku: options => ipcRenderer\.invoke\('get-episode-danmaku', options\)/);
+  assert.match(main, /ipcMain\.handle\('core:call'/);
+  assert.match(main, /service\.isKnownAction\(action\)/);
+  assert.doesNotMatch(main, /get-episode-danmaku/);
+  assert.doesNotMatch(main, /createIpcBoundary/);
+  assert.equal(service.isKnownAction('danmaku.fetch'), true);
+  assert.equal(service.isKnownAction('get-episode-danmaku'), false);
+  assert.ok(service.listActions().some(item => item.action === 'danmaku.fetch' && item.implemented));
+  assert.match(preload, /call: \(action, params\) => ipcRenderer\.invoke\('core:call', action, params\)/);
+  assert.doesNotMatch(preload, /getEpisodeDanmaku/);
 });
 
 const flushCancellation = () => new Promise(resolve => setImmediate(resolve));

@@ -134,6 +134,22 @@ Phase 5 只做 UI（壳 + 视觉层 + 页面 + 播放器 + 设置 + 登录态查
 | 下载管理页 | 2 融合（yuchen DownloadManager + 本项目 runner） | yuchen 的 `DownloadManager.jsx`（三级折叠视图）经 adapter 的 `download.*` 接线；任务形状按 Phase 4 的 `toDownloadManagerView` 映射（queued→pending、paused→stopped、verified→completed）；进度轮询 1s 差分推送（引擎无推送，yuchen 原来也是轮询思路） |
 | 逆向 | — | Phase 5 不做 |
 
+## Phase 6 每个关键模块走了哪一级
+
+Phase 6 只做加固 + 测试 + 收尾（测试收敛、CI 决定、占位收尾、自查、
+1.0.0 就绪报告），不做 QR 登录本体、不碰 `multi_video_model/v1/` 与
+`video_model/v1/` 的冲突结论、不推库不发版。
+
+| 模块 | 级别 | 说明 |
+|------|------|------|
+| 测试收敛：danmaku / dramabox / reelshort 5 个失败改写 | 2 融合（按新架构改测试） | 5 个失败全是测试问题：断言旧单体 main.js 的专属 IPC 通道（`get-episode-danmaku` / `enqueueEpisodes` / `searchAtSource` / `requestMedia` / `browse-list`）与旧前端多源模型；适配器模块本身（danmaku 取源、dramabox/reelshort 搜索/分集/锁定语义）全部通过。新架构的等价行为已逐项改写进测试（单通道 `core:call` + `danmaku.fetch`、引擎注册表 opt-in、红果单源前端模型、公网守卫 + 会话表）；海外源桌面路由不在 1.0.0 范围，是定稿 scope，不是回归 |
+| 播放器耗尽标记 local-first 变体修复 | 2 融合（3.0.2 代码上修，审计第 3 项同类） | 真 bug：本地文件解码失败置位耗尽标记后，经 `reconnectOnce` 第二分支（本地→在线回落）切到在线 1080p，但该分支不清标记，后续在线解码错误直接撞标记停在 1080p。修法：只在“本地→在线”源切换时清零（本分支每集最多一次，标记会在后续在线转码失败时重新置位，不复活无限转码循环）；pristine 8.5 亲手复核同败（39/41），修完新项目 41/41 |
+| 预取 IPC 结构化来源码透传 | 2 融合（旧单体行为的恢复） | 真缺口：`service.call` 原来只回脱敏 message，`code`/`sources` 全丢，Player 的画质梯/显式拒绝决策在生产链路拿不到输入。修法：`call()` 按白名单透传 code（安全 token）与 sources（只留 `{source, code}`，message 丢弃）；适配器 `prepareOnlinePlay` 三处失败返回同样透传；`check-player-prefetch-ahead` 的 IPC 用例改按新架构（适配器 + service + 注入的取流失败）重写，测真实预取 IPC 行为 |
+| 壳层动作接线（`shell.*`） | 2 融合（Phase 5 适配器）+ 1 借鉴（注入模式同登录状态注入） | `shell.bossKey` / `shell.toggleTray` / `shell.toggleMiniWindow` 由 main.js 在 initAdapter 之后经 `setShellActions` 注入真实窗口操作（老板键控制器/主窗口显隐/`setStealthMode`）；service 层不直接碰 Electron，未注入返回 `SHELL_NOT_WIRED` |
+| 可观测自检（`observability.selfCheck`） | 2 融合（Phase 1 诊断日志 + 路由健康思路的延伸） | 本机聚合实测值（profile/路由熔断/封面/下载/流式计划），不发网络请求、不编数据；联网三态探针仍待补，如实标注 |
+| 搜索联想（`search.suggest`） | 未做 | 渲染层用本机联想（搜索历史 + 已浏览剧名），引擎侧无联想端点；占位返回明确的 `NOT_WIRED`，不编联想词。联想端点需新逆向面，排最后一级，未走 |
+| 逆向 | — | Phase 6 不做 |
+
 ## 后续 phase 的用法
 
 每个模块定方案时，先在 `docs/parity-checklist.md` 里找到对应条目，再按本文件四级顺序定：

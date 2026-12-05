@@ -15,6 +15,14 @@
 //     （渲染规则纯函数）/ danmaku.send（未登录返回明确错误，登录待账号
 //     phase）/ download.create / download.list / download.pause /
 //     download.resume / download.cancel（下载执行器，断点续传 + 孤儿恢复）。
+//     Phase 6 已接线：shell.bossKey / shell.toggleTray / shell.toggleMiniWindow
+//     （主进程注入窗口操作后才生效，未注入返回 SHELL_NOT_WIRED，不假装成功）/
+//     observability.selfCheck（本机状态聚合：profile/路由熔断/封面/下载/流式
+//     计划，全是进程内实测值；联网探针——首页/搜索/播放/联想——仍待补）。
+//     失败结构化信息：handler 抛错时若带安全 token 形式的 code 与
+//     {source, code} 形式的 sources，call 一并回传（只留白名单字段，
+//     message 等诊断文本一律丢弃），供播放器画质梯/显式拒绝决策用。
+//     仍占位：search.suggest（联想端点待实测后开通）。
 //   - 单个动作失败（抛错/超时/参数非法）只返回 { ok:false }，不拖垮服务；
 //   - 协议 profile（protocol-profile.js）只含协议数据（端点、字段表、超时、重试），
 //     不含开关与指令；启动加载随包基线并 Ed25519 强制验签，远端覆盖默认关闭。
@@ -77,6 +85,7 @@ let serviceDownloadDir = '';
 let downloadStore = null;
 let downloadRunner = null;
 let loginStatusProvider = null; // 账号 phase 注入（() => Promise<{loggedIn}>）；未注入时读持久化会话
+let shellActions = null; // 主进程注入的窗口操作 { bossKey, toggleTray, toggleMiniWindow }；未注入时 shell.* 返回 SHELL_NOT_WIRED
 let downloadDepsOverride = null; // 仅测试注入：{ resolveStream, fetchImpl, streaming }
 
 // ---- 账号会话（Phase 5：状态查通；扫码登录本体待账号 phase） ----
@@ -131,10 +140,50 @@ function register(action, handler, { timeoutMs = DEFAULT_ACTION_TIMEOUT_MS, impl
   actions.set(action, { handler, timeoutMs, implemented });
 }
 
-function registerPlaceholder(action) {
+function registerPlaceholder(action, message) {
   register(action, () => {
-    throw new Error(`not implemented: ${action}`);
+    const error = new Error(message || `not implemented: ${action}`);
+    error.code = 'NOT_WIRED';
+    throw error;
   }, { implemented: false });
+}
+
+// ---- 失败结构化信息（Phase 6） ----
+//
+// 播放器画质梯/显式拒绝决策（Player.jsx 的 rejectsPlaybackSource /
+// stopsQualityFallback）读 prepare 结果的 code 与 sources。旧单体里
+// prepare-online-play 直接回这些字段；新架构里 service.call 原来只回
+// 脱敏后的 message 字符串，code/sources 全丢了——EMPTY_RESPONSE 不停降档、
+// HTTP_403 不停重试。补齐：handler 抛错时若带 code/sources，按白名单
+// 透传；message 等诊断文本一律不透传（不泄露上游诊断与内部路径）。
+// code 只认安全 token（^[A-Z0-9_]{1,64}$）；sources 只留 {source, code}
+// 两字段，source 只认小写来源名，条数上限 10；其余一律丢弃。
+const FAILURE_CODE_PATTERN = /^[A-Z0-9_]{1,64}$/;
+const FAILURE_SOURCE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+
+function sanitizeFailureCode(code) {
+  return typeof code === 'string' && FAILURE_CODE_PATTERN.test(code) ? code : '';
+}
+
+function sanitizeFailureSources(sources) {
+  if (!Array.isArray(sources)) return null;
+  const cleaned = [];
+  for (const item of sources.slice(0, 10)) {
+    if (!item || typeof item !== 'object') continue;
+    const source = typeof item.source === 'string' && FAILURE_SOURCE_PATTERN.test(item.source) ? item.source : '';
+    const code = sanitizeFailureCode(item.code);
+    if (source && code) cleaned.push({ source, code });
+  }
+  return cleaned.length ? cleaned : null;
+}
+
+function failureInfo(error) {
+  const info = {};
+  const code = sanitizeFailureCode(error?.code);
+  if (code) info.code = code;
+  const sources = sanitizeFailureSources(error?.sources);
+  if (sources) info.sources = sources;
+  return info;
 }
 
 function isKnownAction(action) {
@@ -205,7 +254,11 @@ async function call(action, params) {
     ]);
     return { ok: true, result };
   } catch (error) {
-    return { ok: false, error: sanitizeErrorMessage(error && error.message ? error.message : String(error)) };
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(error && error.message ? error.message : String(error)),
+      ...failureInfo(error),
+    };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -511,6 +564,7 @@ function __resetForTests() {
   downloadStore = null;
   downloadRunner = null;
   loginStatusProvider = null;
+  shellActions = null;
   downloadDepsOverride = null;
   profile.__resetForTests();
   coverResolver.resetConfiguration();
@@ -550,6 +604,13 @@ function getDownloadRunner() {
 
 function __setLoginStatusProviderForTests(fn) {
   loginStatusProvider = typeof fn === 'function' ? fn : null;
+}
+
+// shell.* 的窗口操作由主进程注入（main.js 在 initAdapter 之后调
+// setShellActions，见 main.js）。service 本身是纯 Node 层，不直接碰
+// Electron 窗口；未注入时 shell.* 返回明确的 SHELL_NOT_WIRED，不假装成功。
+function setShellActions(actions) {
+  shellActions = actions && typeof actions === 'object' ? actions : null;
 }
 
 function __setDownloadDepsForTests(deps) {
@@ -868,7 +929,7 @@ register('cover.stats', () => ({
 register('observability.log', () => requestLog.getTodayLogSummary());
 
 // observability.health：各取源路由的熔断状态（route-health.js，内存态，重启清零）。
-register('observability.health', () => {
+function healthStatus() {
   let order = [...SOURCE_IDS];
   try {
     const routes = profile.getActiveProfile().routes;
@@ -883,7 +944,9 @@ register('observability.health', () => {
     })),
     effectiveOrder: routeHealth.filterOrder(order),
   };
-});
+}
+
+register('observability.health', () => healthStatus());
 
 // ---- 真实动作（Phase 5 接线：搜索 / 目录 / 详情 / 观看记录 / 账号） ----
 
@@ -1050,15 +1113,93 @@ register('account.sync', () => {
   return { success: true, note: '云端同步端点待账号 phase 接线，当前无可同步内容。' };
 });
 
+// ---- 壳层动作（Phase 6：真实动作，主进程注入窗口操作） ----
+//
+// service 是纯 Node 层，不直接碰 Electron 窗口；bossKey/toggleTray/
+// toggleMiniWindow 的真实实现由 main.js 在 initAdapter 之后经
+// setShellActions 注入（老板键走适配器的 boss-key 控制器、托盘显隐走
+// 主窗口、迷你窗走适配器的 setStealthMode）。未注入时（纯 Node 测试、
+// 或主进程尚未就绪）返回明确的 SHELL_NOT_WIRED，不假装成功。
+async function shellAction(name, params) {
+  const fn = shellActions?.[name];
+  if (typeof fn !== 'function') {
+    const error = new Error(`壳层动作 ${name} 尚未接线（主进程未注入窗口操作）。`);
+    error.code = 'SHELL_NOT_WIRED';
+    throw error;
+  }
+  return fn(params || {});
+}
+
+register('shell.bossKey', (params) => shellAction('bossKey', params));
+register('shell.toggleTray', (params) => shellAction('toggleTray', params));
+register('shell.toggleMiniWindow', (params) => shellAction('toggleMiniWindow', params));
+
+// ---- 可观测自检（Phase 6：真实动作，本机状态聚合） ----
+//
+// 只读进程内实测值，不发任何网络请求、不编数据：profile 基线状态、
+// 路由熔断状态、封面统计（请求/失败率）、下载任务计数（执行器已启动时）、
+// 已备流式计划数、服务版本。status：ok（正常）/ warn（有路由在退避或
+// 封面失败率过半）/ error（子系统不可用）/ unknown（暂无数据，如 0 封面
+// 请求、下载执行器尚未启动）。联网探针（首页/搜索/播放/联想三态检测，
+// parity §8.1 后半段）仍待补，不在本动作里假装测过。
+function selfCheckStatus() {
+  const checks = [];
+  const add = (name, status, detail) => checks.push({ name, status, detail: String(detail || '') });
+  try {
+    const p = profileStatus();
+    add('profile', p.available ? 'ok' : 'error',
+      p.available ? `基线 v${p.version}（${p.source}）` : '协议 profile 不可用');
+  } catch (error) {
+    add('profile', 'error', sanitizeErrorMessage(error?.message));
+  }
+  try {
+    const health = healthStatus();
+    const backingOff = health.routes.filter((route) => route.inBackoff);
+    add('routes', backingOff.length ? 'warn' : 'ok',
+      backingOff.length
+        ? `${backingOff.length} 条路由在退避：${backingOff.map((route) => route.route).join('、')}`
+        : `${health.routes.length} 条路由正常，有效顺序 ${health.effectiveOrder.join(' → ') || '（空）'}`);
+  } catch (error) {
+    add('routes', 'error', sanitizeErrorMessage(error?.message));
+  }
+  try {
+    const stats = coverResolver.getCoverCacheStats();
+    if (!stats.requests) add('cover', 'unknown', '暂无封面请求');
+    else if (stats.failureRate > 0.5) add('cover', 'warn', `封面失败率 ${(stats.failureRate * 100).toFixed(0)}%（${stats.empty}/${stats.requests} 张无图）`);
+    else add('cover', 'ok', `封面 ${stats.requests} 次请求，失败率 ${(stats.failureRate * 100).toFixed(0)}%`);
+  } catch (error) {
+    add('cover', 'error', sanitizeErrorMessage(error?.message));
+  }
+  if (!downloadRunner) {
+    add('download', 'unknown', '下载执行器尚未启动');
+  } else {
+    try {
+      const tasks = downloadRunner.list() || [];
+      const byState = {};
+      for (const task of tasks) byState[task.state || task.status || 'unknown'] = (byState[task.state || task.status || 'unknown'] || 0) + 1;
+      add('download', 'ok', tasks.length
+        ? `${tasks.length} 个任务：${Object.entries(byState).map(([state, count]) => `${state} ${count}`).join('、')}`
+        : '无下载任务');
+    } catch (error) {
+      add('download', 'error', sanitizeErrorMessage(error?.message));
+    }
+  }
+  add('streaming', 'ok', `${preparedStreams.size} 个已备流式计划`);
+  add('service', started ? 'ok' : 'warn', started ? `hongguo-core ${SERVICE_VERSION}` : '服务未初始化');
+  const overall = checks.some((item) => item.status === 'error') ? 'error'
+    : checks.some((item) => item.status === 'warn') ? 'warn'
+    : checks.every((item) => item.status === 'unknown') ? 'unknown' : 'ok';
+  return { overall, at: new Date().toISOString(), checks };
+}
+
+register('observability.selfCheck', () => selfCheckStatus());
+
 // ---- 占位动作（§9 命名空间齐全，业务留给对应 phase；只注册、不实现） ----
 
-registerPlaceholder('search.suggest');
-
-registerPlaceholder('shell.bossKey');
-registerPlaceholder('shell.toggleTray');
-registerPlaceholder('shell.toggleMiniWindow');
-
-registerPlaceholder('observability.selfCheck');
+// search.suggest：搜索联想需联想端点实测后开通；渲染层目前用本机联想
+// （SearchPanel 按搜索历史与已浏览剧名联想，不调本动作）。返回明确的
+// NOT_WIRED，不编联想词、不假装成功。
+registerPlaceholder('search.suggest', '搜索联想尚未接线（联想端点待实测后开通）。');
 
 module.exports = {
   call,
@@ -1072,6 +1213,7 @@ module.exports = {
   shutdown,
   refreshRemoteProfile,
   profileStatus,
+  setShellActions,
   __setLoginStatusProviderForTests,
   __setDownloadDepsForTests,
   actions,

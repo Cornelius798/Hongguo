@@ -106,6 +106,18 @@ function unwrap(res) {
   return res.result;
 }
 
+// 取流失败透传（Phase 6）：service.call 失败时带的 code/sources（已按白名单
+// 脱敏，只留 {source, code}）原样交给 Player，供画质梯/显式拒绝决策用
+// （EMPTY_RESPONSE 停降档、HTTP_403/429 停重试）；不透传 message 等诊断文本。
+function failureFromService(prepared, fallbackMessage) {
+  return {
+    success: false,
+    error: prepared?.error || fallbackMessage,
+    ...(typeof prepared?.code === 'string' && prepared.code ? { code: prepared.code } : {}),
+    ...(Array.isArray(prepared?.sources) ? { sources: prepared.sources } : {}),
+  };
+}
+
 // ---- 适配器工厂 ----
 
 function createAdapter(deps) {
@@ -1147,14 +1159,14 @@ function createAdapter(deps) {
     if (!vid || !isSeriesId(seriesId)) return { success: false, error: '缺少剧集信息' };
     const force = payload.force === true;
     let prepared = await serviceCall('playback.prepare', { vid, seriesId, quality });
-    if (!prepared.ok) return { success: false, error: prepared.error || '取流失败' };
+    if (!prepared.ok) return failureFromService(prepared, '取流失败');
     let result = prepared.result || {};
     // 过期计划进了缓存：作废后重新取一次（最多一次，避免循环）。
     if (result.streaming?.cached === true && result.streaming.planKey && streamProtocol.isPlanExpired(result.streaming.planKey)) {
       streamProtocol.dropPlan(result.streaming.planKey);
       streamProtocol.clearExpiredPlan(result.streaming.planKey);
       prepared = await serviceCall('playback.prepare', { vid, seriesId, quality });
-      if (!prepared.ok) return { success: false, error: prepared.error || '取流失败' };
+      if (!prepared.ok) return failureFromService(prepared, '取流失败');
       result = prepared.result || {};
     }
     if (force && result.streaming?.planKey) {
@@ -1162,7 +1174,7 @@ function createAdapter(deps) {
       streamProtocol.dropPlan(result.streaming.planKey);
       streamProtocol.clearExpiredPlan(result.streaming.planKey);
       prepared = await serviceCall('playback.prepare', { vid, seriesId, quality });
-      if (!prepared.ok) return { success: false, error: prepared.error || '取流失败' };
+      if (!prepared.ok) return failureFromService(prepared, '取流失败');
       result = prepared.result || {};
     }
     const streaming = result.streaming || {};

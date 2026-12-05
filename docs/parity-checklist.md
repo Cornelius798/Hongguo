@@ -37,14 +37,14 @@
 | # | 能力 | 状态 | 证据 / 备注 |
 |---|------|------|-------------|
 | 2.1 | 搜索 | ✅ 已有 | `hongguo-app-search.js` / `hongguo-search.js` |
-| 2.2 | 搜索联想最多 8 条 + Ctrl+K 聚焦 | 🟡 部分 | 联想解析在 `hongguo-app-search.js`；8 条上限与 Ctrl+K 属 UI 层，待补 |
+| 2.2 | 搜索联想最多 8 条 + Ctrl+K 聚焦 | 🟡 部分 | 本机联想在 `SearchPanel.jsx`（搜索历史 + 已浏览剧名，真实数据）；引擎 `search.suggest` 仍 `NOT_WIRED`（联想端点待实测后开通，Phase 6） |
 | 2.3 | 榜单：总榜 | 🟡 部分 | `catalog.js` |
 | 2.4 | 榜单：真人 / 漫剧 / AI 分类榜 | 🟡 部分 | `catalog.js` 有榜单底子；分类榜待接 |
 | 2.5 | 分类频道 | 🟡 部分 | `catalog.js` |
 | 2.6 | 详情 / 多季 / 跨季（同系列剧去季号归组，标题完全相同才归组） | 🟡 部分 | `hongguo-creator-album.js`；跨季归组规则待 UI 层落 |
-| 2.7 | 历史（按真实时间分组、可搜索分页） | ⏳ 待补 | 本地库模块未抄入 Phase 0 |
-| 2.8 | 收藏 / 追更 | ⏳ 待补 | 同上 |
-| 2.9 | 续播 | 🟡 部分 | 播放进度持久化在 `src/store.js`；续播入口 UI 待补 |
+| 2.7 | 历史（按真实时间分组、可搜索分页） | ✅ 已有 | Phase 5 已接：`library.history`（`service.js`，按 `updatedAt` 倒序，含断点/完成态）+ yuchen `watch-history.js` |
+| 2.8 | 收藏 / 追更 | 🟡 部分 | 收藏 ✅：`library.favorites`（剧库即收藏，无独立收藏标记）；追更（更新提醒）待补 |
+| 2.9 | 续播 | ✅ 已有 | Phase 5 已接：`library.resume`（指定剧/最近一次断点）+ 播放进度持久化在 `src/store.js` |
 | 2.10 | 扫码登录（非手机号 + 短信） | ⏳ 待补 | `account-*` 未抄入 Phase 0 |
 | 2.11 | 云端同步（官方云端书架与历史，与本机收藏 / 历史是两回事） | ⏳ 待补 | 依赖 2.10 |
 
@@ -65,8 +65,8 @@
 | # | 能力 | 状态 | 证据 / 备注 |
 |---|------|------|-------------|
 | 4.1 | 官方弹幕源 | ✅ 已有 | `danmaku.js` + `danmaku-sign.js`；Phase 4 已接：`danmaku.fetch` 真实动作（按集取弹幕，带时间轴） |
-| 4.2 | Danmaku 2.0.10 渲染 | 🟡 部分 | 引擎侧渲染规则已落：`danmaku-layout.js`（固定像素速度、轨道分配、密度控制、降字号）+ `danmaku.layout` 动作；DOM 渲染层属 UI 层，待补（接线点见 `docs/danmaku-download-phase4.md` §1.2） |
-| 4.3 | 轨道 / 密度规则（固定像素速度、尾随入场不叠字、轨道轮转铺满、高密度自动降字号） | 🟡 部分 | 引擎侧规则已落（`danmaku-layout.js`，15 项测试覆盖：尾随不叠字、轮转铺满、轨满丢弃、密度只筛当时可显示、同秒高赞优先）；渲染层待 UI phase 落 |
+| 4.2 | Danmaku 2.0.10 渲染 | ✅ 已有 | Phase 5 已接：`Player.jsx` 渲染 `OfficialDanmaku` / `CommentDanmaku`（官方源/评论源双通道）；引擎侧规则见 `danmaku-layout.js` |
+| 4.3 | 轨道 / 密度规则（固定像素速度、尾随入场不叠字、轨道轮转铺满、高密度自动降字号） | ✅ 已有 | 引擎侧规则（`danmaku-layout.js`，15 项测试覆盖）+ Phase 5 播放器 DOM 渲染层已落 |
 | 4.4 | 发弹幕（需登录） | 🟡 部分 | `danmaku.send` 已接：`danmaku-send.js`——未登录返回明确 `NOT_LOGGED_IN`（不静默失败），已登录但通道未接线返回 `SEND_NOT_WIRED`；登录系统与发送端点待账号 phase；评论不做（已定，弹幕覆盖社交层） |
 
 ## 5. 下载
@@ -87,29 +87,29 @@
 |---|------|------|-------------|
 | 6.1 | 流式解密代理（逐样本解密、Range、不落盘、支持 seek，失败静默回落整集） | ✅ 已有 | `stream-decrypt-proxy.js` + `decrypt-worker.cjs`；Phase 2：`serveRange` 改按 512 KiB 切片流式供片（无 Range 不再整集 `Buffer.alloc`），`plan.memoryBytes` + `streamingMemoryBytes` 记账（审计第 5 项已修） |
 | 6.2 | ByteVC2 集数自动重取 H.264 / H.265 可硬解档 | ✅ 已有 | `bytevc2.js`；ByteVC2 sidecar 不做（已定）；Phase 2 修法②已落：无 librempeg 时 `isCodecPlayable('bytevc2')` 为 false，候选被过滤/降级；修法①（编 Windows 版 `librempeg.exe`）记为“待 Windows 构建步骤” |
-| 6.3 | 切集保上一集最后一帧直到新片源首帧上屏、不闪黑屏 | ⏳ 待补 | 播放器 UI 行为 |
+| 6.3 | 切集保上一集最后一帧直到新片源首帧上屏、不闪黑屏 | ✅ 已有 | Phase 5 已接：`Player.jsx` 的 `holdingFrame` / `transitionFrame` canvas 保帧（check-player-episode-frame 全过） |
 | 6.4 | 预缓存后续 2 集（下一集只准备首帧 / 少量数据） | 🟡 部分 | 引擎侧已接：`playback.prefetch`（`service.js`，取流 + 建流式计划 + 注册进 plan 缓存，切集时 `playback.prepare` 命中缓存直接续上）；播放器侧待接：当前集开播后对后面 2 集各调一次（3.0.2 `Player.jsx` 的 `prepareNextEpisode` 逻辑），季末改调 `catalog.nextSeason` 做季末预取 |
 | 6.5 | 编解码自适应（按显卡解码能力选路，硬解不了自动 H.264 兼容） | 🟡 部分 | `codec-capability.js` + `hardware-encoder.js` 在；Phase 2：`isCodecPlayable`/`filterCodecCandidates` 已诚实反映 librempeg 有无（bytevc2）与 HEVC 能力标志；转码路径是用户主路径（无 HEVC 扩展），选路策略待播放 phase 接 |
-| 6.6 | 倍速 | ⏳ 待补 | 播放器 UI |
-| 6.7 | 画中画 / 小窗（480×320） | ⏳ 待补 | `floating-player-window.js` 未抄入 Phase 0 |
-| 6.8 | 全屏 / 独立播放页（视频铺满窗口、无顶栏、X 回剧库并暂停） | ⏳ 待补 | UI 定稿已定（§9.7 基线），待实现 |
+| 6.6 | 倍速 | ✅ 已有 | Phase 5 已接：`Player.jsx` 的 `changePlaybackRate` + 倍速偏好持久化 |
+| 6.7 | 画中画 / 小窗（480×320） | 🟡 部分 | 内置悬浮窗（`useFloatingPlayer`）+ 430×760 隐身小窗（`setStealthMode`）✅；系统画中画未接线（`PIP_NOT_WIRED`，明确报错 + 内置悬浮窗兜底） |
+| 6.8 | 全屏 / 独立播放页（视频铺满窗口、无顶栏、X 回剧库并暂停） | ✅ 已有 | Phase 5 已接：`Player.jsx` 全屏（`requestFullscreen`）+ 独立播放页（`onCloseWindow` 回剧库通道，`boss-key-state` 暂停）；直角/琥珀视觉层已定稿 |
 
 ## 7. 壳层
 
 | # | 能力 | 状态 | 证据 / 备注 |
 |---|------|------|-------------|
-| 7.1 | 老板键 | ⏳ 待补 | `boss-key.js` 未抄入 Phase 0 |
-| 7.2 | 小窗 | ⏳ 待补 | 同 6.7 |
-| 7.3 | 托盘 | ⏳ 待补 |  |
-| 7.4 | 单实例 | ⏳ 待补 |  |
-| 7.5 | 窗口记忆 | ⏳ 待补 |  |
-| 7.6 | 后端进程生命周期（退出 / 崩溃自动回收） | ⏳ 待补 | `main.js` 只有 `before-quit` 钩子 |
+| 7.1 | 老板键 | ✅ 已有 | Phase 5 已接：适配器 `boss-key.js`（全局快捷键 + 隐藏窗口 + 暂停播放）+ `shell.bossKey` 真实动作（Phase 6，主进程注入） |
+| 7.2 | 小窗 | ✅ 已有 | Phase 5 已接：430×760 隐身小窗置顶（`setStealthMode`）+ `shell.toggleMiniWindow` 真实动作（Phase 6） |
+| 7.3 | 托盘 | ✅ 已有 | Phase 5 已接：`main.js` 托盘（含“最近看过”）+ `close-to-tray.js` + `shell.toggleTray` 真实动作（Phase 6） |
+| 7.4 | 单实例 | ✅ 已有 | `main.js` 的 `requestSingleInstanceLock`（第二实例只唤起已有窗口） |
+| 7.5 | 窗口记忆 | ✅ 已有 | 适配器 `window-layout.js`（`restoreMainWindowBounds` / `rememberMainWindowBounds`） |
+| 7.6 | 后端进程生命周期（退出 / 崩溃自动回收） | 🟡 部分 | 退出清理 ✅（`before-quit`：停轮询、注销老板键、销毁托盘、`service.shutdown()`）；崩溃自动回收待补 |
 
 ## 8. 可观测
 
 | # | 能力 | 状态 | 证据 / 备注 |
 |---|------|------|-------------|
-| 8.1 | 接口自检（首页 / 搜索 / 播放 / 联想一键检测，灰 / 绿 / 红三态） | ⏳ 待补 |  |
+| 8.1 | 接口自检（首页 / 搜索 / 播放 / 联想一键检测，灰 / 绿 / 红三态） | 🟡 部分 | Phase 6 已接一半：`observability.selfCheck`（本机聚合：profile/路由熔断/封面/下载/流式计划，实测值）；联网三态探针（首页/搜索/播放/联想）待补 |
 | 8.2 | 诊断日志 | ✅ 已有 | `app-request-log.js` |
 | 8.3 | 路由健康熔断 | ✅ 已有 | `route-health.js` |
 | 8.4 | `/health` 与 `/api/alerts`、播放通道探针 | ⏳ 待补 | Emby 服侧已有同类思路；本项目内待补 |
@@ -124,16 +124,16 @@ Phase 0 只实现 `core.ping` 与 `cover.resolve` 两个动作验证通路，其
 | `core.*` | 服务本身 | `core.ping` ✅ |
 | `cover.*` | §3 封面 | `cover.resolve` ✅（纯函数部分）；`cover.prefetch` ✅（Phase 3 真实动作）、`cover.stats` ✅（Phase 3，含失败率与预解析状态） |
 | `stream.*` | §1 取流 | `stream.resolve` / `stream.routes` ✅（Phase 2） |
-| `search.*` / `catalog.*` | §2 内容 | `catalog.nextSeason` ✅（Phase 2）；其余待补 |
-| `library.*` | §2 历史 / 收藏 / 续播 | 待补 |
-| `account.*` | §2 登录 / 同步 | 待补 |
+| `search.*` / `catalog.*` | §2 内容 | `catalog.nextSeason` ✅（Phase 2）；`search.query` / `catalog.home` / `catalog.ranking` / `catalog.detail` ✅（Phase 5）；`search.suggest` 仍占位 `NOT_WIRED`（Phase 6） |
+| `library.*` | §2 历史 / 收藏 / 续播 | `library.history` / `library.favorites` / `library.resume` ✅（Phase 5） |
+| `account.*` | §2 登录 / 同步 | `account.status` / `login` / `logout` / `sync` ✅（Phase 5，查通；`login` 本体 `ACCOUNT_LOGIN_NOT_WIRED`，待账号 phase） |
 | `danmaku.*` | §4 弹幕 | `danmaku.fetch` / `danmaku.layout` / `danmaku.send` ✅（Phase 4） |
 | `download.*` | §5 下载 | `download.create` / `download.list` / `download.pause` / `download.resume` / `download.cancel` ✅（Phase 4） |
 | `playback.*` | §6 播放 | `playback.prepare` / `playback.prefetch` / `playback.quality` ✅（Phase 2） |
-| `shell.*` | §7 壳层 | 待补 |
-| `observability.*` | §8 可观测 | 待补 |
+| `shell.*` | §7 壳层 | `shell.bossKey` / `shell.toggleTray` / `shell.toggleMiniWindow` ✅（Phase 6，主进程注入窗口操作） |
+| `observability.*` | §8 可观测 | `observability.log` / `observability.health` ✅（Phase 1）；`observability.selfCheck` ✅（Phase 6，本机聚合；联网探针待补） |
 
 ## 统计
 
 - 条目总数：62（取流 15、内容 11、封面 7、弹幕 4、下载 7、播放 8、壳层 6、可观测 4）
-- ✅ 已有：19　🟡 部分：18　⏳ 待补：25
+- ✅ 已有：34　🟡 部分：22　⏳ 待补：6（Phase 6 最终统计，逐行实测计数；旧统计行 19/18/25 是 Phase 0 的数，Phase 2–5 改行后未同步更新，本次一并纠正。Phase 5 落地的 UI/壳层/历史收藏续播/弹幕渲染由 Phase 6 复核补记，见各行证据）

@@ -448,34 +448,71 @@ const flushWithoutBuffering = async ui => {
   });
 
   await test('prefetch IPC preserves only safe source codes for quality and explicit rejection decisions', async () => {
-    const prefix = fs.readFileSync(path.join(__dirname, 'check-download-quality-integration.cjs'), 'utf8').split('const checks = [')[0];
-    const module = { exports: {} };
-    vm.runInNewContext(prefix + '\nmodule.exports={fixture,dirs};',
-      { module, require, __dirname, console, process, Buffer, URL, Response, Request, Headers, AbortController, setTimeout, clearTimeout });
-    const { fixture, dirs } = module.exports;
+    // Phase 6 改写：旧夹具（check-download-quality-integration.cjs 的
+    // fixture）切片的是旧单体 main.js 的 prepare-online-play /
+    // onlineSessions / probeVideoInfo / requestMedia，已随单体主进程拆除，
+    // 在新薄壳里跑即 ReferenceError。新架构的预取 IPC 是：
+    // Player → 适配器 prepareOnlinePlay（prefetch:true）
+    // → service.call('playback.prepare') → stream-resolver。
+    // 本用例直接测这条真实链路：结构化来源码透传（只留 {source, code}，
+    // 上游诊断文本丢弃）、失败不建会话、成功建会话且 promote/release 正常。
+    const os = require('node:os');
+    const service = require('../src/core/service');
+    const streamResolver = require('../src/core/stream-resolver');
+    const streamingPlayback = require('../src/core/streaming-playback');
+    const streamProtocol = require('../src/adapter/stream-protocol');
+    const { createAdapter } = require('../src/adapter/yuchen-api');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-prefetch-ipc-'));
+    const origBuild = streamingPlayback.tryCreateStreamingPlan;
     try {
+      service.__resetForTests();
+      service.init({ userDataDir: dir });
+      const adapter = createAdapter({ app: { getPath: () => dir, getVersion: () => 'test' }, getWindow: () => null });
       for (const code of ['QUALITY_UNAVAILABLE', 'HTTP_403']) {
-        const h = fixture();
-        h.context.failureCode = code;
-        h.run("hongguo.fetchPlayUrlSingle = async () => ({url:null,error:'取源失败',code:'SOURCE_UNAVAILABLE',sources:[{source:'app',code:failureCode,message:'private diagnostics'}]});");
-        const result = await h.handlers['prepare-online-play']({}, { vid: '11', seriesId: '1', vidIndex: 1, quality: '1080p', prefetch: true });
+        streamResolver.__resetForTests();
+        streamResolver.configure({
+          fetchVideoModelPlayUrl: async () => { throw Object.assign(new Error('主通道失败'), { code: 'EMPTY_RESPONSE' }); },
+          fetchPlayUrlSingle: async () => ({ url: null, error: '取源失败', code: 'SOURCE_UNAVAILABLE',
+            sources: [{ source: 'app', code, message: 'private diagnostics' }] }),
+        });
+        const result = await adapter.handlers.prepareOnlinePlay({ vid: '11', seriesId: '1', vidIndex: 1, quality: '1080p', prefetch: true });
         assert.equal(result.success, false);
-        assert(Array.isArray(result.sources), 'prefetch IPC must retain structured source failure codes');
-        assert.deepEqual(JSON.parse(JSON.stringify(result.sources)), [{ source: 'app', code }]);
+        assert.equal(result.code, 'SOURCE_UNAVAILABLE', 'prefetch IPC must retain the structured failure code');
+        assert.deepEqual(result.sources, [{ source: 'app', code }], 'prefetch IPC must retain structured source failure codes');
         assert.doesNotMatch(JSON.stringify(result), /private diagnostics/);
-        assert.equal(h.run('onlineSessions.size'), 0, 'failed preparations must release their sessions');
+        assert.equal(streamProtocol.__sessionsForTests.size, 0, 'failed preparations must not create sessions');
+        assert.equal(streamingPlayback.getCachedStreamingPlan('play:11:1080p'), null, 'failed preparations must not register plans');
       }
-      const h = fixture();
-      h.run("onlineSessions.set('selected', {requestId:'chosen',prefetch:true,vid:'11',seriesId:'1',vidIndex:1,job:{progress:{phase:'queued',received:0,total:100,percent:0}}}); onlineSessions.set('later', {requestId:'later',prefetch:true});");
-      await h.handlers['promote-online-play']({}, { requestId: 'chosen' });
-      assert.equal(h.run("onlineSessions.get('selected').prefetch"), false);
-      assert(h.events.some(event => event.channel === 'online-play-progress'
-        && event.data.requestId === 'chosen' && event.data.phase === 'queued'),
-        'taking over a queued prefetch must immediately replay its queue state');
-      assert.equal(h.run("onlineSessions.get('later').prefetch"), true);
-      await h.handlers['promote-online-play']({}, {});
-      assert.equal(h.run("onlineSessions.get('later').prefetch"), true, 'empty promotion cannot elevate unrelated requests');
-    } finally { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true }); }
+      // 成功侧：建会话、promote 保持可用、release 释放。
+      const fakePlan = { size: 1000, memoryBytes: 200, fetchImpl: async () => { throw new Error('no fetch'); } };
+      streamingPlayback.tryCreateStreamingPlan = async () => ({ plan: fakePlan, error: null });
+      streamResolver.__resetForTests();
+      streamResolver.configure({
+        fetchVideoModelPlayUrl: async () => ({
+          url: 'https://qznovelvod.com/ep.mp4', contentKey: null,
+          spadeA: 'k7wd8lO6G/dhixnESLgG9k2BCvxFtxX+Xrkl8my/EvVBugmCgg==',
+          codec: 'h264', source: 'app', vid: '11',
+          qualities: [{ label: '1080p', pixels: 1080, codec: 'h264' }],
+          defaultQuality: '1080p', fallbackChain: ['1080p', '720p', 'auto'], channel: 'video_model', attempts: [],
+        }),
+        fetchPlayUrlSingle: async () => ({ url: null, error: '无' }),
+      });
+      const prepared = await adapter.handlers.prepareOnlinePlay({ vid: '11', seriesId: '1', vidIndex: 1, quality: '1080p', prefetch: true });
+      assert.equal(prepared.success, true);
+      assert.match(prepared.url, /^hongguo-stream:\/\/play\//);
+      assert.equal(streamProtocol.__sessionsForTests.size, 1);
+      const promoted = await adapter.handlers.promoteOnlinePlay({ streamId: prepared.streamId });
+      assert.equal(promoted.success, true, 'taking over a queued prefetch must keep its session usable');
+      assert.equal(streamProtocol.getSession(prepared.streamId)?.planKey, 'play:11:1080p');
+      const released = await adapter.handlers.releaseOnlinePlay({ streamId: prepared.streamId });
+      assert.equal(released.success, true);
+      assert.equal(streamProtocol.__sessionsForTests.size, 0);
+    } finally {
+      streamingPlayback.tryCreateStreamingPlan = origBuild;
+      service.__resetForTests();
+      streamResolver.__resetForTests();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   if (failures) process.exitCode = 1;

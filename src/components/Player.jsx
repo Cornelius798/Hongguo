@@ -1230,7 +1230,18 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
     }
     if (!current?.vid || current.locked || reconnectAttemptRef.current === key) return false;
     reconnectAttemptRef.current = key;
-    if (onlineSourceRef.current !== key && current.status === 'completed') rejectedLocalRef.current = localMediaKey(String(activeSeriesId), current);
+    if (onlineSourceRef.current !== key && current.status === 'completed') {
+      rejectedLocalRef.current = localMediaKey(String(activeSeriesId), current);
+      // 本地→在线回落修（Phase 6，审计第 3 项同类）：本地文件解码失败时
+      // tryAutoCompat 已把耗尽标记置位（转码两次即耗尽）；回落到在线流后，
+      // 在线流是新的解码上下文，本地文件的耗尽不能带过来——不清标记，
+      // 后续在线解码错误会直接撞上已耗尽标记而停在 1080p，到不了 720p/auto。
+      // 只在“本地→在线”这一次源切换时清零（本分支每集最多走一次，
+      // reconnectAttemptRef 已限流；标记会在后续在线转码失败时由
+      // tryAutoCompat 的 force 路径重新置位，不会复活无限转码循环）；
+      // 纯在线重连不走此分支，不清；切集/预取/季末续播链路不碰。
+      autoCompatExhaustedRef.current = null;
+    }
     showToast('正在重新获取本集片源…');
     startOnlinePlay(currentIndex, currentPosition(), true, loadedMediaRef.current ? !loadedMediaRef.current.element.paused : pendingAutoplayRef.current);
     return true;

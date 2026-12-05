@@ -79,23 +79,87 @@ test('未知动作返回 { ok:false } 且不抛', async (t) => {
   }
 });
 
-test('占位动作返回 not implemented，不提前实现业务', async (t) => {
+test('占位动作返回明确的未接线错误，不提前实现业务', async (t) => {
   freshService(t);
-  // Phase 5 已接线的不再是占位：search.query、catalog.home/detail/ranking、
-  // library.history/favorites/resume、account.status/login/logout/sync。
-  // 仍留占位的只有 search.suggest、shell.* 与 observability.selfCheck。
-  for (const action of ['search.suggest',
-    'shell.bossKey', 'shell.toggleTray', 'shell.toggleMiniWindow',
-    'observability.selfCheck']) {
-    const r = await service.call(action, {});
-    assert.equal(r.ok, false, action);
-    assert.equal(r.error, `not implemented: ${action}`);
+  // Phase 6 已接线：shell.*（主进程注入窗口操作后生效）与
+  // observability.selfCheck（本机状态聚合）。仍留占位的只有 search.suggest。
+  const r = await service.call('search.suggest', {});
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'NOT_WIRED');
+  assert.match(r.error, /搜索联想尚未接线/);
+  assert.equal(service.actions.get('search.suggest')?.implemented, false);
+  for (const action of ['shell.bossKey', 'shell.toggleTray', 'shell.toggleMiniWindow']) {
+    const unwired = await service.call(action, {});
+    assert.equal(unwired.ok, false, action);
+    assert.equal(unwired.code, 'SHELL_NOT_WIRED', action);
+    assert.match(unwired.error, /尚未接线/);
+    assert.equal(service.actions.get(action)?.implemented, true, `${action} 已是真实动作（等注入）`);
   }
+  assert.equal(service.actions.get('observability.selfCheck')?.implemented, true);
   for (const action of ['search.query', 'catalog.home', 'catalog.detail', 'catalog.ranking',
     'library.history', 'library.favorites', 'library.resume',
     'account.status', 'account.login', 'account.logout', 'account.sync']) {
     assert.equal(service.actions.get(action)?.implemented, true, `${action} 应已接线`);
   }
+});
+
+test('失败结构化信息：code/sources 按白名单透传，诊断文本丢弃', async (t) => {
+  freshService(t);
+  injectResolver(t, {
+    resolve: Object.assign(new Error('主通道失败'), { code: 'EMPTY_RESPONSE' }),
+    fallback: { url: null, error: '取源失败', code: 'SOURCE_UNAVAILABLE',
+      sources: [{ source: 'app', code: 'QUALITY_UNAVAILABLE', message: 'private diagnostics' }] },
+  });
+  const r = await service.call('stream.resolve', { vid: '123456' });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'SOURCE_UNAVAILABLE');
+  assert.deepEqual(r.sources, [{ source: 'app', code: 'QUALITY_UNAVAILABLE' }]);
+  assert.doesNotMatch(JSON.stringify(r), /private diagnostics/);
+  // 非 token 形式的 code 与非法 sources 条目不透传。
+  injectResolver(t, {
+    resolve: Object.assign(new Error('主通道失败'), { code: 'EMPTY_RESPONSE' }),
+    fallback: { url: null, error: 'bad', code: 'not a token!',
+      sources: [{ source: 'app', code: 'ok?' }, { source: 'App', code: 'HTTP_403' }, 'junk',
+        { source: 'web', code: 'HTTP_403', message: 'secret' }] },
+  });
+  const bad = await service.call('stream.resolve', { vid: '123456' });
+  assert.equal(bad.ok, false);
+  assert.equal('code' in bad, false);
+  assert.deepEqual(bad.sources, [{ source: 'web', code: 'HTTP_403' }]);
+  assert.doesNotMatch(JSON.stringify(bad), /secret/);
+});
+
+test('shell.*：主进程注入窗口操作后走真实动作，未注入报 SHELL_NOT_WIRED', async (t) => {
+  freshService(t);
+  service.setShellActions({
+    bossKey: () => ({ success: true, hidden: true }),
+    toggleTray: () => ({ success: true, visible: false }),
+    toggleMiniWindow: async () => ({ success: true, enabled: true }),
+  });
+  t.after(() => service.setShellActions(null));
+  assert.deepEqual((await service.call('shell.bossKey', {})).result, { success: true, hidden: true });
+  assert.deepEqual((await service.call('shell.toggleTray', {})).result, { success: true, visible: false });
+  assert.deepEqual((await service.call('shell.toggleMiniWindow', {})).result, { success: true, enabled: true });
+});
+
+test('observability.selfCheck 返回本机实测状态聚合，不发网络请求', async (t) => {
+  freshService(t);
+  const r = await service.call('observability.selfCheck', {});
+  assert.equal(r.ok, true);
+  assert.ok(['ok', 'warn', 'unknown'].includes(r.result.overall), r.result.overall);
+  const names = r.result.checks.map((item) => item.name);
+  for (const name of ['profile', 'routes', 'cover', 'download', 'streaming', 'service']) {
+    assert.ok(names.includes(name), name);
+  }
+  for (const item of r.result.checks) {
+    assert.ok(['ok', 'warn', 'error', 'unknown'].includes(item.status), item.name);
+    assert.equal(typeof item.detail, 'string');
+  }
+  const profile = r.result.checks.find((item) => item.name === 'profile');
+  assert.equal(profile.status, 'ok');
+  assert.match(profile.detail, /基线 v/);
+  const download = r.result.checks.find((item) => item.name === 'download');
+  assert.equal(download.status, 'unknown', '执行器未启动时如实报 unknown，不预建');
 });
 
 test('动作抛错只返回 { ok:false }，服务不垮', async (t) => {

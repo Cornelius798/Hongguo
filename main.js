@@ -315,6 +315,31 @@ app.whenReady().then(async () => {
     service,
     getWindow: () => mainWindow,
   });
+  // 壳层动作注入 service（Phase 6）：service 层只认注入的函数，不直接碰窗口；
+  // 未注入时 shell.* 返回 SHELL_NOT_WIRED。老板键走适配器的 boss-key 控制器
+  // （隐藏窗口 + 暂停播放），托盘显隐走主窗口，迷你窗走适配器的 setStealthMode。
+  service.setShellActions({
+    bossKey: () => {
+      const controller = adapter?.getBossKeyController?.();
+      if (!controller) return { success: false, error: '老板键未初始化', code: 'SHELL_NOT_WIRED' };
+      controller.toggle();
+      return { success: true, hidden: controller.hidden === true };
+    },
+    toggleTray: () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return { success: false, error: '窗口不存在', code: 'SHELL_NOT_WIRED' };
+      if (mainWindow.isVisible()) { mainWindow.hide(); return { success: true, visible: false }; }
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      return { success: true, visible: true };
+    },
+    toggleMiniWindow: async () => {
+      if (!adapter) return { success: false, error: '适配器未初始化', code: 'SHELL_NOT_WIRED' };
+      const on = adapter._internals?.state?.stealth !== true;
+      const result = await adapter.handlers.setStealthMode(on);
+      return result?.success === true ? { ...result, enabled: on } : result;
+    },
+  });
   streamProtocol.registerLocalProtocol(protocol, adapter.mediaAccess);
 
   createWindow();

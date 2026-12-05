@@ -70,7 +70,15 @@ Windows 版 `librempeg.exe`，不造假文件占位。若以后走了①，打�
 
 ## 播放器耗尽标记按集不按档（UI/播放器 phase）
 
-⏳ `Player.jsx` 的 `tryAutoCompat` 一进函数先查
+✅ 已修完（online 变体 Phase 5，local-first 变体 Phase 6）：online 用例的修法见
+下文；local-first 变体是同类真 bug——本地文件解码失败置位耗尽标记后，经
+`reconnectOnce` 第二分支（本地→在线回落）切到在线 1080p，但该分支不清标记，
+后续在线解码错误直接撞标记停在 1080p，到不了 720p/auto。Phase 6 修法：只在
+“本地→在线”源切换时清零（本分支每集最多一次；标记会在后续在线转码失败时由
+`tryAutoCompat` 的 force 路径重新置位，不复活无限转码循环）；pristine 8.5
+亲手复核同败（39/41），修完新项目 `check-player-online-quality` 41/41。
+
+原问题：`Player.jsx` 的 `tryAutoCompat` 一进函数先查
 `autoCompatExhaustedRef.current === episodeKey`，命中直接 `setDecodeFailed(true)`
 返回，不再尝试 `reconnectOnce()` 降档；耗尽标记只在切集/重试/手动切画质/
 手动“转码后播放”四处清零，降档走的 `reconnectOnce() → startOnlinePlay(qualityIndex+1)`
@@ -145,7 +153,26 @@ Windows 版 `librempeg.exe`，不造假文件占位。若以后走了①，打�
 - `check-redirect-security` 与 `check-web-media-guard` 在沙盒里失败是代理/DNS
   artifact（`NODE_USE_ENV_PROXY=0` 即全过），产品代码不用动；想让沙盒里变绿只改测试侧。
 - `check-player-online-quality` 那 2 项失败是真 bug（就是上面“播放器耗尽标记按集
-  不按档”那项），修产品代码、不改测试。
+  不按档”那项），修产品代码、不改测试。Phase 6 结论：online 变体 Phase 5 已修、
+  local-first 变体 Phase 6 已修，`check-player-online-quality` 现为 41/41；
+  `check-player-prefetch-ahead` 的 IPC 子用例是测试问题（夹具切片旧单体
+  main.js 的 `probeVideoInfo` / `requestMedia` / `onlineSessions`，新薄壳里不
+  存在），已按新架构（adapter + service）改写并补了产品缺口（失败结构化
+  code/sources 透传，见下文 Phase 6 补记），现为 24/24。
+
+## Phase 6 补记（新项目架构缺口，非 3.0.2 原生）
+
+- ✅ 预取 IPC 丢结构化来源码：`service.call` 原来只回脱敏 message，
+  `code`/`sources` 全丢，Player 的画质梯/显式拒绝决策在生产链路拿不到输入
+  （EMPTY_RESPONSE 不停降档、HTTP_403 不停重试）。Phase 6 已修：
+  `call()` 按白名单透传 code（安全 token）与 sources（只留 `{source, code}`，
+  message 丢弃）；适配器 `prepareOnlinePlay` 三处失败返回同样透传。
+  测试：`service.test.cjs` 透传用例 + `check-player-prefetch-ahead` 新 IPC
+  用例（适配器级真实链路，注入取流失败）。
+- ✅ `npm test` 5 个失败全是测试问题（断言旧单体 IPC 通道与旧前端多源模型，
+  见 `docs/solution-priority.md` Phase 6 一节），已按新架构改写测试；
+  产品代码（danmaku/dramabox/reelshort 适配器）本身全部通过。
+  `npm test` 现为 49 文件 / 622 用例全绿；`check-player-*.cjs` 19/19 全绿。
 
 ## CI 原则（用户 2026-12-05 21:51 定，针对之前发版总是 Actions 报错）
 
@@ -153,7 +180,11 @@ Windows 版 `librempeg.exe`，不造假文件占位。若以后走了①，打�
 失败邮件，原因是 `check-player-online-quality` 一直失败——审计已确认这是真 bug
 （播放器耗尽标记那项），不是测试本身的问题。
 
-- 新项目现在还没有 `.github/workflows/`，推库暂时不会触发 Actions。
+- Phase 6 结论：`npm test` 622/622、`check-player-*.cjs` 19/19 全绿，符合“精简、
+  能变绿”的条件，放了一个最小的 `.github/workflows/test.yml`（只跑 `npm test`，
+  不含发版/打包/上传；旧库那堆 workflow 一律没照搬）。沙盒里无法跑 GitHub
+  Actions，第一次推送后的实际变绿情况由构建协调员在推库后确认；若 CI 侧
+  出现环境差异导致失败，宁可先撤 workflow 也不让失败邮件常驻。
 - Phase 1 不加任何 workflow，也别照搬旧库那堆 workflow（`docker.yml`、
   `release-*.yml`、`upload-*.yml`、`frozen-*.yml` 那些都不适用新项目）。
 - 新项目的 CI 要精简、要能变绿：第 3 项（耗尽标记）修完后，
