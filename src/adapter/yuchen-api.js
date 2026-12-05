@@ -451,7 +451,7 @@ function createAdapter(deps) {
       name: 'Hongguo',
       productName: 'Hongguo',
       brand: '红果',
-      version: (() => { try { return app.getVersion(); } catch (_) { return '1.0.0'; } })(),
+      version: (() => { try { return app.getVersion(); } catch (_) { return '1.0.1'; } })(),
       appId: APP_ID,
       platform: process.platform,
       arch: process.arch,

@@ -152,7 +152,7 @@ input::placeholder { color: var(--text-tertiary); }
 .platform-mac .sidebar-window-drag { height: 58px; }
 .sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 13px 20px 26px; min-height: 62px; }
 .logo {
-  width: 35px; height: 35px; flex-shrink: 0; border-radius: 0; position: relative;
+  width: 35px; height: 35px; flex-shrink: 0; border-radius: 8px; position: relative;
   background: linear-gradient(145deg, #f2a93b, #d18f1f);
   color: white; display: flex; align-items: center; justify-content: center;
   box-shadow: 0 2px 8px #00000026, inset 0 1px 0 #ffffff3d;

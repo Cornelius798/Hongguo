@@ -28,6 +28,13 @@
           "ffmpeg.exe",
           "ffprobe.exe"
         ]
+      },
+      {
+        "from": "build",
+        "to": "bin",
+        "filter": [
+          "HEVCVideoExtension.appx"
+        ]
       }
     ],
     "portable": {
@@ -76,5 +83,5 @@
     "start": "electron .",
     "test": "node scripts/test.cjs"
   },
-  "version": "1.0.0"
+  "version": "1.0.1"
 }

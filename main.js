@@ -24,7 +24,7 @@
 // 崩溃隔离：单个动作异常只影响本次 IPC 调用（service.call 内兜底），不致命。
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, protocol, screen } = require('electron');
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, protocol, screen, shell } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -33,6 +33,7 @@ const store = require('./src/store');
 const settingsAdapter = require('./src/adapter/settings');
 const streamProtocol = require('./src/adapter/stream-protocol');
 const { resolveCloseAction } = require('./src/adapter/close-to-tray');
+const hevcInstall = require('./src/native/hevc-install');
 const { restoreMainWindowBounds, rememberMainWindowBounds } = require('./src/adapter/window-layout');
 const { initAdapter } = require('./src/adapter/yuchen-api');
 
@@ -344,6 +345,56 @@ app.whenReady().then(async () => {
 
   createWindow();
   createTray();
+  // HEVC 扩展首次启动自动安装（后台跑，不阻塞建窗；装不上也不影响启动，
+  // H.265 继续走转码回落）。只做“缺了就装”微软官方免费包。
+  try {
+    hevcInstall.ensureHevcExtension({
+      platform: process.platform,
+      getSettings: () => {
+        try {
+          return store.getSettings() || {};
+        } catch (_) {
+          return {};
+        }
+      },
+      saveSettings: (next) => {
+        try {
+          store.saveSettings(next);
+        } catch (_) { /* 标记写失败不阻塞 */ }
+      },
+      resolveAppx: () => hevcInstall.resolveAppxPath({
+        resourcesPath: process.resourcesPath,
+        projectRoot: __dirname,
+      }),
+      shellOpenPath: (appxPath) => shell.openPath(appxPath),
+      showRestartPrompt: async () => {
+        try {
+          const target = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+          const { response } = await dialog.showMessageBox(target, {
+            type: 'info',
+            title: 'HEVC 视频扩展已安装',
+            message: '已自动安装微软官方 HEVC 视频扩展。重启 Hongguo 后即可直接播放 H.265 视频，无需转码。',
+            detail: '如果现在不想重启也可以继续使用，H.265 视频会继续走转码播放。',
+            buttons: ['立即重启', '稍后'],
+            defaultId: 1,
+            cancelId: 1,
+          });
+          return response === 0 ? 'restart' : 'later';
+        } catch (_) {
+          return 'later';
+        }
+      },
+      relaunchApp: () => {
+        app.relaunch();
+        app.quit();
+      },
+      log: (message) => {
+        try {
+          appendCrashLog('hevc-install', message);
+        } catch (_) { /* 日志写失败不阻塞 */ }
+      },
+    }).catch(() => { /* HEVC 检查永不阻塞启动 */ });
+  } catch (_) { /* HEVC 接线失败也不阻塞启动 */ }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
