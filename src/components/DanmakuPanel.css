@@ -1,0 +1,24 @@
+.danmaku-panel-list { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 12px; color: var(--text-primary); font-size: 12px; }
+.danmaku-panel-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.danmaku-panel-count { color: var(--text-secondary); font-size: 11px; }
+.danmaku-panel-toggle { margin-left: auto; min-height: 28px; padding: 2px 10px; border: 1px solid var(--border-strong); border-radius: 0; background: var(--bg-input); color: var(--text-primary); font: inherit; cursor: pointer; }
+.danmaku-panel-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.danmaku-panel-quick { display: flex; gap: 6px; }
+.danmaku-panel-quick button { flex: 1; min-height: 28px; padding: 2px 6px; border: 1px solid var(--border-strong); border-radius: 0; background: var(--bg-input); color: var(--text-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.danmaku-panel-quick button.active { border-color: var(--accent); color: var(--accent); }
+.danmaku-panel-quick select { min-height: 28px; padding: 2px 6px; border: 1px solid var(--border-strong); border-radius: 0; background: var(--bg-input); color: var(--text-primary); font: inherit; font-size: 12px; }
+.danmaku-panel-empty { margin: 8px 0; color: var(--text-secondary); line-height: 1.6; }
+.danmaku-panel-rows { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0; list-style: none; }
+.danmaku-panel-row { display: flex; align-items: center; gap: 4px; padding: 2px 0; border-bottom: 1px solid var(--border-strong); }
+.danmaku-panel-jump { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 8px; padding: 4px 6px; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.danmaku-panel-jump:hover:not(:disabled) { background: var(--bg-inset); }
+.danmaku-panel-jump:disabled { cursor: default; }
+.danmaku-panel-time { flex: none; color: var(--accent); font-variant-numeric: tabular-nums; }
+.danmaku-panel-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+.danmaku-panel-likes { flex: none; color: var(--text-secondary); font-size: 11px; }
+.danmaku-panel-block { flex: none; min-height: 24px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: 11px; cursor: pointer; }
+.danmaku-panel-block:hover { color: var(--text-primary); border-color: var(--accent); }
+.danmaku-panel-note { margin: 0; color: var(--text-secondary); font-size: 11px; }
+.danmaku-panel-foot { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
+.danmaku-panel-foot span { flex: 1; min-width: 0; }
+.danmaku-panel-foot button { flex: none; min-height: 28px; padding: 2px 10px; border: 1px solid var(--border-strong); border-radius: 0; background: var(--bg-input); color: var(--text-primary); font: inherit; font-size: 12px; cursor: pointer; }

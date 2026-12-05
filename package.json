@@ -12,16 +12,30 @@
       "profile_default.json.sig",
       "dist-react/**/*",
       "src/core/**/*",
+      "src/adapter/**/*",
+      "src/native/**/*",
       "src/store.js",
       "!src/core/**/*.test.cjs",
       "!src/core/fixtures/**/*",
-      "!src/core/hongguo-cancellation-fixture.cjs"
+      "!src/core/hongguo-cancellation-fixture.cjs",
+      "!src/**/*.test.cjs"
+    ],
+    "extraResources": [
+      {
+        "from": "build/ffmpeg",
+        "to": "bin",
+        "filter": [
+          "ffmpeg.exe",
+          "ffprobe.exe"
+        ]
+      }
     ],
     "portable": {
       "artifactName": "${productName}-${version}-win-x64-portable.${ext}"
     },
     "productName": "Hongguo",
     "win": {
+      "icon": "build/icon.ico",
       "requestedExecutionLevel": "asInvoker",
       "target": [
         {
@@ -34,17 +48,19 @@
     }
   },
   "dependencies": {
+    "anime4k-webgpu": "^1.0.0",
     "axios": "1.20.0",
     "openhongguo": "0.4.1"
   },
   "description": "Hongguo — 红果短剧播放与下载（Phase 0：脚手架 + 引擎底子）",
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.4",
-    "electron": "44.11.5",
-    "electron-builder": "26.15.3",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "vite": "^5.4.11"
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.0"
   },
   "engines": {
     "node": ">=22.12"

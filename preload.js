@@ -1,15 +1,103 @@
-// preload.js — contextBridge 最小暴露（Phase 1）。
-// 渲染层只拿到 hongguoCore.call(action, params) + hongguoCore.platform，
-// 不直接碰 Node/Electron。
-//   - platform：渲染层判断 Windows/macOS/Linux 用；之前漏暴露导致
-//     window.electronAPI.platform 永远是 undefined（审计 3.0.2 残留 bug 项），
-//     现由 bridge 直接给 process.platform。
-//   - 本项目没有 get-app-info 动态 import() 加载 asar 内 .mjs 的旧路
-//     （duanju-zero 旧壳才有），故该审计项在新薄壳无对应处理点；
-//     后续如需应用信息，走 core.* 动作经 IPC 取，不在 preload 里动态 import。
+// preload.js — contextBridge 暴露（Phase 5）。
+// 渲染层拿到两套桥：
+//   - window.electronAPI：yuchen 壳契约（119 方法 + platform + 28 on* 事件），
+//     方法经 'yuchen:call' 走 src/adapter/yuchen-api.js；
+//     事件经 'yuchen:event'（name, payload）分发，唯一例外是老板键：
+//     boss-key 控制器直接发 'boss-key-state' 通道（暂停走播放器通道，
+//     见 src/adapter/boss-key.js），onBossKeyState 单独订阅它。
+//   - window.hongguoCore：Phase 1 旧桥（core:call），保留给核心服务直调。
 'use strict';
 
 const { contextBridge, ipcRenderer } = require('electron');
+
+const METHODS = [
+  'getSettings', 'saveSettings', 'testProxy',
+  'getAccountStatus', 'startAccountLogin', 'pollAccountLogin', 'cancelAccountLogin',
+  'logoutAccount', 'openAccountWebLogin', 'getAccountHistory', 'playAccountHistory',
+  'getCover', 'evictCover',
+  'getWindowLayout', 'setWindowLayout', 'setStealthMode', 'getAlwaysOnTop', 'setAlwaysOnTop',
+  'windowIsMaximized', 'windowMinimize', 'windowToggleMaximize', 'windowClose',
+  'getBossKeyState', 'setBossKey', 'changeWindowZoom', 'setEpisodePanelOpen', 'searchWindowShow',
+  'getAppInfo', 'getReleaseNotes', 'checkAppUpdate', 'getAppUpdateState', 'openAppUpdate',
+  'getPlaybackDiagnostics', 'exportDiagnostics', 'getStorageUsage', 'getStorageRecovery',
+  'restoreStorageBackup',
+  'selectFolder', 'openFolder', 'showInFolder', 'openExternalUrl', 'openEpisodeExternal',
+  'openLocalPlayback', 'releaseLocalPlayback', 'checkLocalFile', 'checkMediaAccess',
+  'getSeriesList', 'addSeries', 'removeSeries', 'dismissSeries', 'forgetSeries',
+  'restoreSeries', 'updateSeriesInfo', 'updateWatchHistoryCover', 'updateSeriesCover',
+  'moveSeriesToTop', 'getSeriesEpisodes', 'searchResolve', 'hongguoResolve', 'playSeries',
+  'getWatchHistory', 'updateWatchHistory', 'savePlaybackPosition', 'getPlaybackPosition',
+  'getSeriesProgress', 'warmSeriesProgress', 'removeWatchHistory', 'removeWatchHistoryBatch',
+  'refreshWatchHistory', 'checkWatchHistoryItem', 'acknowledgeWatchUpdates',
+  'findSeriesSequels', 'findSeriesSeasons',
+  'searchSeries', 'searchSeriesMore', 'browseCategories', 'browseList', 'getPublicDetails',
+  'getMediaSources', 'setBuiltinSourceEnabled', 'getCustomSources', 'saveCustomSource',
+  'deleteCustomSource', 'testCustomSource',
+  'prepareOnlinePlay', 'releaseOnlinePlay', 'promoteOnlinePlay',
+  'onlineCacheStatus', 'clearOnlineCache', 'clearSeriesPlaybackCache',
+  'transcodeForPlayback', 'cancelTranscodeForPlayback',
+  'compatCacheStatus', 'clearCompatCache', 'checkCompat', 'decodeCapability', 'setCodecCapability',
+  'getDownloadTasks', 'getQueueStatus', 'downloadSingleEpisode', 'hongguoDownloadBatch',
+  'downloadFollowingEpisodes', 'downloadSeriesToNas', 'stopDownload', 'retryTask', 'retryTasks',
+  'pauseAll', 'resumeAll', 'rescanDownloads', 'deleteTasksWithFiles', 'deleteAllDownloaded',
+  'deleteSeriesFiles', 'cleanupWatchedEpisode',
+  'getMergeTasks', 'mergeSeries', 'deleteMergeTask', 'cancelMerge',
+  'discoverCastDevices', 'startCasting', 'controlCasting',
+  'nativePictureInPicture', 'enterNativePictureInPicture',
+];
+
+// 事件名（主进程 emit 用）→ preload 上的 on* 方法名。
+const EVENTS = {
+  onNavigate: 'navigate',
+  onWatchHistoryUpdated: 'watch-history-updated',
+  onWatchHistoryProgress: 'watch-history-progress',
+  onTranscodeProgress: 'transcode-progress',
+  onOnlinePlayProgress: 'online-play-progress',
+  onDownloadProgress: 'download-progress',
+  onDownloadTaskAdded: 'download-task-added',
+  onDownloadCompleted: 'download-completed',
+  onDownloadFailed: 'download-failed',
+  onDownloadStopped: 'download-stopped',
+  onDownloadQueueChanged: 'download-queue-changed',
+  onStorageError: 'storage-error',
+  onStealthState: 'stealth-state',
+  onNativePictureInPicture: 'native-picture-in-picture',
+  onMergeTaskAdded: 'merge-task-added',
+  onMergeProgress: 'merge-progress',
+  onMergeFailed: 'merge-failed',
+  onMergeCompleted: 'merge-completed',
+  onMediaSourcesChanged: 'media-sources-changed',
+  onInterfaceZoomChanged: 'interface-zoom-changed',
+  onAppUpdateState: 'app-update-state',
+  onAppUpdatePreference: 'app-update-preference',
+  onAccountUpdated: 'account-updated',
+  onWindowMaximizeChanged: 'window-maximize-changed',
+};
+
+const electronAPI = { platform: process.platform };
+
+for (const method of METHODS) {
+  electronAPI[method] = (...args) => ipcRenderer.invoke('yuchen:call', method, ...args);
+}
+
+for (const [onName, eventName] of Object.entries(EVENTS)) {
+  electronAPI[onName] = (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, name, payload) => { if (name === eventName) callback(payload); };
+    ipcRenderer.on('yuchen:event', handler);
+    return () => ipcRenderer.removeListener('yuchen:event', handler);
+  };
+}
+
+// 老板键：控制器直接发 'boss-key-state' 通道，不走 'yuchen:event'。
+electronAPI.onBossKeyState = (callback) => {
+  if (typeof callback !== 'function') return () => {};
+  const handler = (_event, payload) => callback(payload);
+  ipcRenderer.on('boss-key-state', handler);
+  return () => ipcRenderer.removeListener('boss-key-state', handler);
+};
+
+contextBridge.exposeInMainWorld('electronAPI', electronAPI);
 
 contextBridge.exposeInMainWorld('hongguoCore', {
   platform: process.platform,

@@ -112,6 +112,28 @@ Phase 4 只做弹幕 + 下载（引擎侧：取源接线、渲染规则、发弹
 | 多线程 Range | 未做 | 单线程顺序拉取已满足“下完”；并行分片需每片独立续传状态，与现有单 `.part` 不兼容，改动面超出 Phase 4 范围；parity 5.5 仍为 🟡 部分 |
 | 逆向 | — | Phase 4 不做 |
 
+## Phase 5 每个关键模块走了哪一级
+
+Phase 5 只做 UI（壳 + 视觉层 + 页面 + 播放器 + 设置 + 登录态查通），
+不做取流/签名/弹幕发送端点，不碰 `multi_video_model/v1/` 与
+`video_model/v1/` 的冲突结论（仍标 unresolved，需真机判定）。
+
+| 模块 | 级别 | 说明 |
+|------|------|------|
+| 壳拆接（yuchen 渲染层 + preload 方法名清单） | 2 融合 | yuchen0x1/hongguo-pc v6.46（GPL-3.0，Electron 45 / React 19 / Vite 8）整套渲染层 + preload 契约直接采用（App.jsx / Player.jsx 除外见下）；`src/native/` 与 `main.js` 全部删除，复用咱们的薄 main + 核心服务；119 方法映射表 + 28 事件通道由新建的 `src/adapter/` 翻译，不污染 `src/core/` |
+| 播放器（Player.jsx） | 2 融合（duanju-zero 3.0.2 底子） | 任务要求的播放器底子是 3.0.2 的 Player（2756 行）：耗尽标记 bug 只存在于它里面；yuchen 的 Player 机制不同（无此 bug、与 yuchen 引擎的 prepareOnlinePlay/streamId 协议深度耦合），不采用。播放器闭包（PlayerControls/弹幕/对话框/CoverImage/SeriesPicker/SoftwareVideo 等）随 3.0.2 Player 一起从 hg-drama 8.5-patched 覆盖，yuchen 版同名文件不用 |
+| 播放会话仿真（`stream-protocol.js`，方案 A） | 2 融合 | 适配器维护 streamId→planKey 会话表，Player 基本不动；供片直接调 Phase 2 的 `serveRange`（流式解密代理），协议 handler 只做会话查找 + CORS + 过期作废（URL_EXPIRED → 502，Player 重准备）；记账按 `streamingMemoryBytes`（审计第 5 项） |
+| HEVC 兼容转码（`transcode.js`） | 2 融合 | duanju-zero 3.0.2 的 auto-compat/转码后播放路径接过来：FFmpeg 由 `scripts/setup-ffmpeg.js` 从 GyanD 7.1 essentials 取（pinned URL + SHA-256），输出进 `<userData>/compat-cache/`，同集同画质只转一次；输入是流式计划 + 127.0.0.1 临时 HTTP 服务（FFmpeg 读不到 Chromium 内自定义协议）；contentKey-only 整集加密源流式建不起来，返回明确的 NO_COMPATIBLE_SOURCE，不产坏文件 |
+| 视觉层（琥珀 + 直角 + 去玻璃） | 自研（用户定稿） | 配色/圆角/去发光全部按用户定稿改：`--primary/--accent` 两主题改琥珀 `#f2a93b`；圆角 token + 275 处硬编码 `border-radius` 全扫成 0；62 处 `backdrop-filter` 模糊删除；玻璃 token 改实色；CYBER HUD 霓虹层整段删除；末尾环境柔光关闭；默认主题改深色；图标自生成（PIL，琥珀底白播放键），不复制 yuchen 的 icon |
+| 耗尽标记修复（审计第 3 项） | 2 融合（3.0.2 代码上修） | 修法（1）：只在 `reconnectOnce` 的画质递进分支里确认降档时先清 `autoCompatExhaustedRef` 再 `startOnlinePlay(..., next)`；档位有限（1080p/720p/auto），不会复活无限转码循环；普通重试分支不清除。修完 `check-player-online-quality` 的 online 用例由失败变通过（local-first 用例仍失败，见下） |
+| 设置页代理锁死修复（审计第 2 项） | 2 融合（yuchen 主进程逻辑移植 + 修法） | `getDefaultSettings` 与代理 resolve/validate/apply 从 yuchen 主进程移植；修法：只在代理相关键真的变了才校验/应用，代理失败只警告不阻塞落盘；另补 `show_danmaku_controls: true`，删 `app_updates_enabled` 死键，不设 `streaming_enabled`（流式常开是产品决定） |
+| 登录态查通（`account.*`） | 2 融合 + 待账号 phase | `account.status/login/logout/sync` 接成 service 真实动作；会话文件持久化在 `<userData>/account-session.json`（只存登录态，不存密码/token）；`danmaku.send` 的登录检查默认读该会话。QR 登录本体（account-session.js 853 行 + official-web-playback + media-url-manager + probe 函数）是可选项，未移植：`account.login` 返回明确的 `ACCOUNT_LOGIN_NOT_WIRED`，发送通道仍按 Phase 4 的 `SEND_NOT_WIRED` 语义，不编端点 |
+| 窗口行为（老板键/小窗/托盘/单实例/窗口记忆） | 2 融合 | yuchen 的 `boss-key.js` / `window-layout.js` / `close-to-tray.js` / `watch-history.js` 原样移入 `src/adapter/`（纯函数，无引擎依赖）；老板键触发走咱们自己的播放器通道（`boss-key-state` 事件让 Player 自己暂停 + 隐藏窗口）；托盘含“最近看过”；不要更新检查与下载拦截 |
+| 搜索/目录/榜单/详情（`search.query` / `catalog.*`） | 2 融合 | 引擎已有模块接线：搜索走 `hongguo-app-search.searchApp`（App 搜索，游标分页）；目录/榜单走 `catalog.browseList`；详情由 `public-details.fetchPublicDetails`（元数据）+ `hongguo.fetchEpisodeList`（vid_list 分集）合成；两路都失败才报错，不编数据 |
+| 观看记录/续播/收藏（`library.*`） | 2 融合 | store 的 playback + series registry 直接读；观看记录列表复用 yuchen 的 `watch-history.js`（listHistory/recordPlayback/applyEpisodeUpdate，季关联/续作/未读集数逻辑原样采用） |
+| 下载管理页 | 2 融合（yuchen DownloadManager + 本项目 runner） | yuchen 的 `DownloadManager.jsx`（三级折叠视图）经 adapter 的 `download.*` 接线；任务形状按 Phase 4 的 `toDownloadManagerView` 映射（queued→pending、paused→stopped、verified→completed）；进度轮询 1s 差分推送（引擎无推送，yuchen 原来也是轮询思路） |
+| 逆向 | — | Phase 5 不做 |
+
 ## 后续 phase 的用法
 
 每个模块定方案时，先在 `docs/parity-checklist.md` 里找到对应条目，再按本文件四级顺序定：

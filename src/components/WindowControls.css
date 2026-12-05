@@ -1,0 +1,31 @@
+/* 无边框窗口控制：最小化 / 最大化-还原 / 关闭。按钮不参与窗口拖拽（全局 button 已是 no-drag）。 */
+.window-controls { display: inline-flex; align-items: stretch; flex-shrink: 0; -webkit-app-region: no-drag; }
+.window-controls-btn { display: inline-flex; align-items: center; justify-content: center; width: 40px; min-height: 32px; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; }
+.window-controls-btn:hover { background: rgba(127, 127, 127, .18); }
+.window-controls-btn:active { background: rgba(127, 127, 127, .28); }
+.window-controls-btn:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.window-controls-close:hover { background: #e81123; color: #fff; }
+.window-controls-close:active { background: #f1707a; color: #fff; }
+
+/* 播放页右上角：小黑底圆角片，随底部控制条一起随鼠标显隐（父级 .player-controls.controls-hidden 控透明度与点击）。
+   整片（含三个按钮）一律 no-drag：之前这里误写成 drag，拖拽区盖住了按钮的上半部，
+   导致最小化/最大化/X 只有下沿能点到。按钮本身全局已是 no-drag，但容器必须是 no-drag
+   才行——图标（svg）不是 button，点图标会落在容器上。 */
+.player-window-controls { position: absolute; top: 10px; right: 10px; z-index: 6; pointer-events: auto; background: rgba(0, 0, 0, .55); border-radius: 0;  -webkit-app-region: no-drag; }
+.player-window-controls .window-controls-btn { width: 38px; min-height: 30px; color: #fff; }
+.player-window-controls .window-controls-btn:hover { background: rgba(255, 255, 255, .16); }
+/* 置顶按钮钉住时高亮（与主界面 pin-toggle 的高亮呼应，黑底上用白色底）。 */
+.player-window-controls .window-controls-pin[aria-pressed="true"] { background: rgba(255, 255, 255, .28); color: #fff; }
+.player-window-controls .window-controls-close:hover { background: #e81123; }
+.player-controls.controls-hidden .player-window-controls { pointer-events: none; }
+
+/* 独立播放页顶部拖拽条：无边框窗口的移动把手。只在控制条可见时可拖
+   （controls-hidden 时 pointer-events:none，不挡视频点按/双击全屏）。
+   右端在窗口控制片之前收住（片宽 4×38px：置顶+最小化+最大化+关闭，右边距 10px，留 16px 空隙）：
+   拖拽区绝不能盖住最小化/最大化/X 的任何一部分，否则按钮点不到。 */
+.player-drag-strip { position: absolute; top: 0; left: 0; right: 178px; height: 36px; z-index: 5; pointer-events: auto; -webkit-app-region: drag; }
+.player-controls.controls-hidden .player-drag-strip { pointer-events: none; }
+
+/* 标题栏最右：与标题栏等高。 */
+.toolbar-window-controls { align-self: stretch; }
+.toolbar-window-controls .window-controls-btn { width: 44px; min-height: 100%; }

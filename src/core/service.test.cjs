@@ -81,12 +81,20 @@ test('未知动作返回 { ok:false } 且不抛', async (t) => {
 
 test('占位动作返回 not implemented，不提前实现业务', async (t) => {
   freshService(t);
-  for (const action of ['search.query', 'catalog.home',
-    'library.history', 'account.status',
-    'shell.bossKey', 'observability.selfCheck']) {
+  // Phase 5 已接线的不再是占位：search.query、catalog.home/detail/ranking、
+  // library.history/favorites/resume、account.status/login/logout/sync。
+  // 仍留占位的只有 search.suggest、shell.* 与 observability.selfCheck。
+  for (const action of ['search.suggest',
+    'shell.bossKey', 'shell.toggleTray', 'shell.toggleMiniWindow',
+    'observability.selfCheck']) {
     const r = await service.call(action, {});
     assert.equal(r.ok, false, action);
     assert.equal(r.error, `not implemented: ${action}`);
+  }
+  for (const action of ['search.query', 'catalog.home', 'catalog.detail', 'catalog.ranking',
+    'library.history', 'library.favorites', 'library.resume',
+    'account.status', 'account.login', 'account.logout', 'account.sync']) {
+    assert.equal(service.actions.get(action)?.implemented, true, `${action} 应已接线`);
   }
 });
 

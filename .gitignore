@@ -2,3 +2,9 @@ node_modules/
 dist/
 dist-react/
 *.log
+# 内置的 ffmpeg 二进制（从网络获取，不纳入版本管理；打包前执行 node scripts/setup-ffmpeg.js）
+build/ffmpeg/*
+!build/ffmpeg/*.txt
+!build/ffmpeg/COPYING.*
+!build/ffmpeg/LICENSE.md
+!build/ffmpeg/LIBREMPEG-*

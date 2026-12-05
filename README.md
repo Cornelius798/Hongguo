@@ -74,6 +74,7 @@ GPL-3.0（见 [LICENSE](LICENSE)）。无远端控制点：协议 profile
 ## 致谢
 
 - 引擎源自 duanju-zero（GPL-3.0 自有模块），经验证后融合进本项目。
+- 界面壳源自 yuchen0x1/hongguo-pc（GPL-3.0）：渲染层与 preload 契约经适配器接线，播放器仍用 duanju-zero 3.0.2 的底子。
 - 弹幕签名改编自 dawei233/hongguo-drama（GPL-3.0）。
 - 签名服务一环使用 openhongguo（Apache-2.0）。
 - 播放 v5 测试向量来自 N3urda/hongguoTV（GPL-3.0）。

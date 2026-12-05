@@ -1,6 +1,13 @@
-// main.js — Electron 主进程薄壳（Phase 1）。
-// 只做：建窗、IPC 桥（core:call -> src/core/service.js）、全局异常处理、退出清理。
-// 业务全部在 src/core/ 的核心服务里，不在这里长逻辑。
+// main.js — Electron 主进程薄壳（Phase 5）。
+// Phase 1 的底子（建窗、core:call 桥、全局异常处理、退出清理）+ Phase 5 壳行为：
+//   - 适配器接线：src/adapter/yuchen-api.js（'yuchen:call' 通道 + 'yuchen:event' 推送）；
+//   - 自定义协议：hongguo-stream://（在线播放会话，流式解密供片）、
+//     hongguo-local://（已下载文件的本地播放，media-access 发证）；
+//   - 单实例、窗口位置/大小记忆、托盘（含“最近看过”）、老板键（走适配器，
+//     触发时经 boss-key-state 事件让 Player 自己暂停 + 隐藏窗口）、
+//     430×760 小窗置顶（stealth）、代理启动应用与登录认证。
+// 业务全部在 src/core/ 与 src/adapter/，不在这里长逻辑。
+// 不要更新检查与下载拦截（用户已定：自动更新取消）。
 //
 // 全局异常处理（审计 3.0.2 残留 bug 项，Phase 1 落地）：
 //   - process.on('uncaughtException' / 'unhandledRejection')：写崩溃日志文件，
@@ -8,24 +15,34 @@
 //     不再出现；处理函数本身加防重入，写日志/弹框失败也不再抛第二轮异常。
 //   - createWindow() 里页面加载失败（loadFile/loadURL）加 .catch：记日志 + 弹框 + 退出，
 //     不留空白窗口。
-//   - 薄壳里没有 syncMainWindowScale()/getCurrentSettings() 对应逻辑（duanju-zero
-//     旧壳才有），故该审计项在新项目无对应处理点。
 // IPC 安全：
-//   - 白名单：action 必须是在核心服务注册过的动作名，未知动作在 IPC 层直接拒绝，
-//     不进服务；
+//   - 白名单：core:call 的 action 必须是在核心服务注册过的动作名，未知动作在 IPC 层
+//     直接拒绝，不进服务；yuchen:call 的方法名必须在适配器 handlers 表里；
 //   - 参数脱敏与错误脱敏在 service.call 内做（敏感键替换、内部路径抹除），
 //     渲染层永远拿不到内部路径与会话/签名值。
 // 退出清理：before-quit 调 service.shutdown()（关后台任务与临时文件）；
 // 崩溃隔离：单个动作异常只影响本次 IPC 调用（service.call 内兜底），不致命。
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, protocol, screen } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const service = require('./src/core/service');
+const store = require('./src/store');
+const settingsAdapter = require('./src/adapter/settings');
+const streamProtocol = require('./src/adapter/stream-protocol');
+const { resolveCloseAction } = require('./src/adapter/close-to-tray');
+const { restoreMainWindowBounds, rememberMainWindowBounds } = require('./src/adapter/window-layout');
+const { initAdapter } = require('./src/adapter/yuchen-api');
+
+// 自定义协议必须在 app ready 之前声明为特权协议。
+streamProtocol.registerSchemesAsPrivileged(protocol);
 
 let mainWindow = null;
+let adapter = null;
+let tray = null;
+let quitting = false;
 let fatalErrorReported = false;
 
 function crashLogPath() {
@@ -71,13 +88,111 @@ function reportFatalError(kind, error) {
 process.on('uncaughtException', (error) => reportFatalError('uncaughtException', error));
 process.on('unhandledRejection', (reason) => reportFatalError('unhandledRejection', reason));
 
+function iconPath() {
+  const candidates = [
+    path.join(__dirname, 'build', 'icon.png'),
+    path.join(__dirname, 'build', 'icon.ico'),
+  ];
+  for (const candidate of candidates) {
+    try { if (fs.existsSync(candidate)) return candidate; } catch (_) { /* 继续找 */ }
+  }
+  return '';
+}
+
+function recentWatchItems() {
+  try {
+    const playback = store.getPlayback() || {};
+    const series = store.getSeries() || [];
+    const byId = new Map(series.map((item) => [String(item.series_id), item]));
+    return Object.entries(playback)
+      .filter(([, record]) => record && Number.isFinite(record.updatedAt) && Number(record.vid_index) > 0)
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, 5)
+      .map(([seriesId, record]) => ({
+        seriesId,
+        title: byId.get(seriesId)?.series_title || seriesId,
+        vidIndex: record.vid_index,
+      }));
+  } catch (_) {
+    return [];
+  }
+}
+
+function buildTrayMenu() {
+  const recent = recentWatchItems();
+  const template = [
+    {
+      label: '显示主窗口',
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      },
+    },
+    { type: 'separator' },
+    ...(recent.length
+      ? [
+          ...recent.map((item) => ({
+            label: `继续看《${item.title}》第 ${item.vidIndex} 集`,
+            click: async () => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
+                mainWindow.show();
+                mainWindow.focus();
+              }
+              try { await adapter?.handlers?.playSeries?.({ seriesId: item.seriesId, vidIndex: item.vidIndex }); } catch (_) { /* 忽略 */ }
+            },
+          })),
+          { type: 'separator' },
+        ]
+      : []),
+    {
+      label: '退出 Hongguo',
+      click: () => { quitting = true; app.quit(); },
+    },
+  ];
+  return Menu.buildFromTemplate(template);
+}
+
+function createTray() {
+  if (tray || process.platform === 'darwin') return;
+  const icon = iconPath();
+  if (!icon) return;
+  try {
+    tray = new Tray(nativeImage.createFromPath(icon));
+    tray.setToolTip('Hongguo');
+    tray.setContextMenu(buildTrayMenu());
+    tray.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isVisible()) mainWindow.hide();
+        else {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      }
+    });
+    // “最近看过”每次打开菜单时重建，保证是最新进度。
+    tray.on('right-click', () => { try { tray.setContextMenu(buildTrayMenu()); } catch (_) { /* 忽略 */ } });
+  } catch (_) {
+    tray = null;
+  }
+}
+
 function createWindow() {
+  const restored = restoreMainWindowBounds(store, screen);
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    minWidth: 960,
-    minHeight: 600,
+    width: restored.width || 1280,
+    height: restored.height || 800,
+    x: restored.x,
+    y: restored.y,
+    minWidth: restored.minWidth || 960,
+    minHeight: restored.minHeight || 600,
     show: false,
+    frame: process.platform === 'darwin',
+    icon: iconPath() || undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -103,6 +218,27 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('maximize', () => adapter?.emit('window-maximize-changed', true));
+  mainWindow.on('unmaximize', () => adapter?.emit('window-maximize-changed', false));
+  // 关闭按钮：close_to_tray 开时收进托盘（下载不中断），否则走退出流程。
+  mainWindow.on('close', (event) => {
+    let closeToTray = true;
+    try { closeToTray = store.getSettings()?.close_to_tray !== false; } catch (_) { /* 默认收托盘 */ }
+    const action = resolveCloseAction({ platform: process.platform, quitReady: quitting, closeToTray });
+    if (action === 'hide') {
+      event.preventDefault();
+      mainWindow.hide();
+    } else if (action === 'quit') {
+      quitting = true;
+      app.quit();
+    }
+    // destroy：放行默认销毁。
+  });
+  rememberMainWindowBounds(mainWindow, {
+    store,
+    screen,
+    isNormal: () => !mainWindow.isMaximized() && !mainWindow.isFullScreen() && !mainWindow.isMinimized(),
+  });
 }
 
 // IPC 桥：渲染层唯一通道 `core:call`。
@@ -115,7 +251,36 @@ ipcMain.handle('core:call', async (_event, action, params) => {
   return service.call(action, params);
 });
 
-app.whenReady().then(() => {
+// 代理认证：Chromium 的 proxyRules 忽略 URL 里的账号密码，窗口请求改由 login 事件提供。
+app.on('login', (event, _webContents, _details, authInfo, callback) => {
+  if (!settingsAdapter.matchesProxyAuth(authInfo)) return;
+  event.preventDefault();
+  const auth = settingsAdapter.getActiveProxyAuth();
+  callback(auth.username, auth.password);
+});
+
+// 单实例：第二个实例只唤起已有窗口。
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+app.whenReady().then(async () => {
+  // store 必须先初始化（adapter 与 service 的 library.* 都读它）：
+  // 数据文件 <userData>/state.json，safeStorage 由 Electron 提供（代理密码加密用）。
+  try {
+    const { safeStorage } = require('electron');
+    store.init(path.join(app.getPath('userData'), 'state.json'), { safeStorage });
+  } catch (error) {
+    appendCrashLog('store-init-failed', error?.stack || String(error));
+  }
   service.init({
     userDataDir: app.getPath('userData'),
     // 远端 profile 覆盖：自托管地址，默认关闭。设置后才启用，见 service.js。
@@ -126,7 +291,34 @@ app.whenReady().then(() => {
   });
   // 启动时远端覆盖检查走后台，不阻塞建窗；未配置时立即返回，不发任何请求。
   service.refreshRemoteProfile().catch(() => { /* 结果记在 core.profile 里 */ });
+
+  // 存储错误推送给渲染层（App.jsx 的 onStorageError 订阅）。
+  store.setErrorHandler((data) => {
+    try { adapter?.emit('storage-error', data); } catch (_) { /* 忽略 */ }
+  });
+
+  // 启动时应用已保存的代理；坏配置临时直连，保证窗口能打开让用户修复。
+  try {
+    const settings = { ...settingsAdapter.getDefaultSettings(app), ...(store.getSettings() || {}) };
+    const startup = await settingsAdapter.applyProxyForStartup(settings);
+    if (startup.fallback) {
+      appendCrashLog('proxy-startup-fallback', `代理启动失败，已临时直连：${startup.reason}`);
+    }
+  } catch (_) { /* 代理失败不阻塞建窗 */ }
+
+  // 自定义协议：在线播放会话 + 本地文件播放。
+  streamProtocol.registerStreamProtocol(protocol);
+
+  adapter = initAdapter({
+    app,
+    store,
+    service,
+    getWindow: () => mainWindow,
+  });
+  streamProtocol.registerLocalProtocol(protocol, adapter.mediaAccess);
+
   createWindow();
+  createTray();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -137,5 +329,9 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  quitting = true;
+  try { adapter?.stopPolling(); } catch (_) { /* 忽略 */ }
+  try { adapter?.getBossKeyController()?.dispose(); } catch (_) { /* 忽略 */ }
+  try { tray?.destroy(); } catch (_) { /* 忽略 */ }
   try { service.shutdown(); } catch (_) { /* 退出清理失败不阻塞退出 */ }
 });

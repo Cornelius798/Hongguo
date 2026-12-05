@@ -1,0 +1,5 @@
+/* CoverImage：封面图容器与淡入。图片加载完成前保持透明，加载后淡入；占位一直在下面垫着。 */
+.cover-image { display: block; }
+.cover-image > img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--motion-slow, 260ms) var(--motion-ease, ease), transform .24s ease-out; }
+.cover-image > img.cover-image-loaded { opacity: 1; }
+.cover-image-fill { display: block; width: 100%; height: 100%; }

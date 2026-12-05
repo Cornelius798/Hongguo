@@ -42,6 +42,11 @@ const { sendDanmaku } = require('./danmaku-send');
 const { parseEpisodeSelection } = require('./download-naming');
 const { createDownloadTaskStore } = require('./download-task-store');
 const { createDownloadRunner } = require('./download-runner');
+const { browseList: browseCatalog } = require('./catalog');
+const { fetchPublicDetails } = require('./public-details');
+const hongguo = require('./hongguo');
+const userStore = require('../store');
+const { writeJsonAtomic } = require('./atomic-json');
 
 const PACKAGE_JSON_PATH = path.resolve(__dirname, '..', '..', 'package.json');
 
@@ -71,8 +76,52 @@ let serviceUserDataDir = '';
 let serviceDownloadDir = '';
 let downloadStore = null;
 let downloadRunner = null;
-let loginStatusProvider = null; // 账号 phase 注入（() => Promise<{loggedIn}>）；未注入时一律未登录
+let loginStatusProvider = null; // 账号 phase 注入（() => Promise<{loggedIn}>）；未注入时读持久化会话
 let downloadDepsOverride = null; // 仅测试注入：{ resolveStream, fetchImpl, streaming }
+
+// ---- 账号会话（Phase 5：状态查通；扫码登录本体待账号 phase） ----
+// 会话只存登录态（loggedIn / nickname / userId / updatedAt），
+// 不存密码、不存 token 明文。QR 登录未接线前文件不存在即未登录；
+// danmaku.send 的登录检查默认读这里，不用再等外部注入。
+const ACCOUNT_SESSION_FILE = 'account-session.json';
+
+function accountSessionPath() {
+  if (!serviceUserDataDir) return '';
+  return path.join(serviceUserDataDir, ACCOUNT_SESSION_FILE);
+}
+
+function readAccountSession() {
+  const file = accountSessionPath();
+  if (!file) return { loggedIn: false };
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (data && data.loggedIn === true) {
+      return {
+        loggedIn: true,
+        nickname: typeof data.nickname === 'string' ? data.nickname : '',
+        userId: typeof data.userId === 'string' ? data.userId : '',
+        updatedAt: Number(data.updatedAt) || 0,
+      };
+    }
+  } catch (_) { /* 文件损坏即未登录 */ }
+  return { loggedIn: false };
+}
+
+function writeAccountSession(session) {
+  const file = accountSessionPath();
+  if (!file) throw new Error('引擎未初始化（无用户数据目录）');
+  writeJsonAtomic(file, { ...session, updatedAt: Date.now() });
+}
+
+function clearAccountSession() {
+  const file = accountSessionPath();
+  if (!file) return;
+  try { fs.unlinkSync(file); } catch (_) { /* 不存在即已清除 */ }
+}
+
+function defaultLoginStatusProvider() {
+  return Promise.resolve(readAccountSession());
+}
 
 function register(action, handler, { timeoutMs = DEFAULT_ACTION_TIMEOUT_MS, implemented = true } = {}) {
   if (typeof action !== 'string' || !action || typeof handler !== 'function') {
@@ -409,6 +458,7 @@ function init({ userDataDir, profileRemoteUrl: remoteUrl, appVersion = '', publi
   if (typeof userDataDir === 'string' && userDataDir) serviceUserDataDir = userDataDir;
   if (typeof downloadDir === 'string' && downloadDir.trim()) serviceDownloadDir = downloadDir.trim();
   if (typeof loginProvider === 'function') loginStatusProvider = loginProvider;
+  else if (!loginStatusProvider) loginStatusProvider = defaultLoginStatusProvider;
   // 远程签名服务地址（Phase 2 签名双轨）：main.js 从环境变量
   // HONGUO_REMOTE_SIGNER_URL 传入；未配置时留在本地轨，如实上报。
   if (typeof remoteSignerUrl === 'string' && remoteSignerUrl.trim()) {
@@ -835,23 +885,174 @@ register('observability.health', () => {
   };
 });
 
+// ---- 真实动作（Phase 5 接线：搜索 / 目录 / 详情 / 观看记录 / 账号） ----
+
+// search.query：App 搜索（searchApp）。分页靠游标（cursor），
+// page>1 无游标时 searchApp 抛 APP_CURSOR，调用方回到第 1 页重搜。
+register('search.query', async (params = {}) => {
+  const query = typeof params.query === 'string' ? params.query : '';
+  const page = Number(params.page) > 0 ? Math.trunc(Number(params.page)) : 1;
+  const cursor = params.cursor && typeof params.cursor === 'object' ? params.cursor : null;
+  return searchApp(query, { page, cursor });
+});
+
+// catalog.home / catalog.ranking：官网目录与榜单（catalog.browseList）。
+// hot-* 分类走榜单解析；forceRefresh 绕过 5 分钟缓存。
+register('catalog.home', async (params = {}) => {
+  const result = await browseCatalog({
+    category: typeof params.category === 'string' ? params.category : 'real-drama',
+    genre: typeof params.genre === 'string' ? params.genre : '',
+    page: Number(params.page) > 0 ? Number(params.page) : 1,
+    forceRefresh: params.forceRefresh === true,
+  });
+  if (!result || result.success !== true) throw new Error(result?.error || '目录加载失败');
+  return result;
+});
+
+register('catalog.ranking', async (params = {}) => {
+  const category = typeof params.category === 'string' ? params.category : 'hot-drama';
+  const result = await browseCatalog({
+    category,
+    genre: '',
+    page: Number(params.page) > 0 ? Number(params.page) : 1,
+    forceRefresh: params.forceRefresh === true,
+  });
+  if (!result || result.success !== true) throw new Error(result?.error || '榜单加载失败');
+  return result;
+});
+
+// catalog.detail：公开详情（标题/封面/简介/评分）+ 分集（vid_list）。
+// 两路并行取：详情失败但分集成功时仍返回分集（播放页只靠分集也能工作）；
+// 两路都失败才抛错。注意：2026-11-27 后官网 vid_list 有混淆风险，
+// fetchEpisodeList 内含 creator-album 兜底；分集仍拿不到时如实报错，不编集数。
+register('catalog.detail', async (params = {}) => {
+  const seriesId = String(params.seriesId || params.series_id || '');
+  if (!/^\d{1,30}$/.test(seriesId)) throw new Error('剧集编号无效');
+  const vid = typeof params.episodeId === 'string' ? params.episodeId : '';
+  const [meta, eps] = await Promise.allSettled([
+    fetchPublicDetails(seriesId, vid),
+    hongguo.fetchEpisodeList(seriesId),
+  ]);
+  const detail = meta.status === 'fulfilled' && meta.value?.success === true ? meta.value : null;
+  const episodeList = eps.status === 'fulfilled' ? eps.value : null;
+  if (!detail && !episodeList) {
+    throw new Error((eps.status === 'rejected' ? eps.reason?.message : '') || (meta.status === 'rejected' ? meta.reason?.message : '') || '详情加载失败');
+  }
+  const episodes = Array.isArray(episodeList?.episodes)
+    ? episodeList.episodes
+      .map((episode) => ({
+        vid: String(episode?.vid || ''),
+        vid_index: Number(episode?.vid_index ?? episode?.vidIndex ?? 0),
+        ep_title: episode?.ep_title || episode?.title || '',
+        locked: episode?.locked === true,
+      }))
+      .filter((episode) => episode.vid && episode.vid_index > 0)
+    : [];
+  return {
+    series_id: seriesId,
+    series_title: detail?.series_title || episodeList?.series_title || '',
+    cover: detail?.cover || episodeList?.cover || '',
+    description: detail?.description || '',
+    total: Number(detail?.total || episodes.length || episodeList?.total || 0),
+    episodes,
+    rating: detail?.rating ?? null,
+    rating_count: detail?.rating_count ?? null,
+    episode_label: detail?.episode_label || '',
+    completion_status: detail?.completion_status || 'unknown',
+    sourceUrl: detail?.sourceUrl || '',
+  };
+});
+
+// library.history：观看记录（store 的 playback + series registry，
+// 按 updatedAt 倒序；续作/相似推荐是 UI 侧的 enrichment，不在这里做）。
+register('library.history', () => {
+  let playback = {};
+  let series = [];
+  try { playback = userStore.getPlayback() || {}; } catch (_) { /* store 未初始化即空 */ }
+  try { series = Array.isArray(userStore.getSeries()) ? userStore.getSeries() : []; } catch (_) { /* 同上 */ }
+  const byId = new Map(series.map((item) => [String(item.series_id), item]));
+  return {
+    items: Object.entries(playback)
+      .filter(([, record]) => record && Number.isFinite(record.updatedAt) && Number(record.vid_index) > 0)
+      .map(([seriesId, record]) => {
+        const entry = byId.get(seriesId);
+        return {
+          series_id: seriesId,
+          series_title: entry?.series_title || '',
+          cover: entry?.cover || '',
+          total: Number(entry?.total || entry?.episodes?.length || record.knownTotal || 0),
+          vid_index: record.vid_index,
+          currentTime: record.currentTime,
+          updatedAt: record.updatedAt,
+          completed: Number(record.completedEpisode || 0) >= Number(entry?.total || 0) && Number(entry?.total || 0) > 0,
+        };
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt),
+  };
+});
+
+// library.favorites：收藏即剧库（本项目没有独立的收藏标记，
+// 进了剧库的剧就是用户留下的；返回 registry 全量）。
+register('library.favorites', () => {
+  let series = [];
+  try { series = Array.isArray(userStore.getSeries()) ? userStore.getSeries() : []; } catch (_) { /* store 未初始化即空 */ }
+  return {
+    items: series
+      .filter((item) => item.dismissed !== true && item.forgotten !== true)
+      .map((item) => ({
+        series_id: String(item.series_id),
+        series_title: item.series_title || '',
+        cover: item.cover || '',
+        total: Number(item.total || item.episodes?.length || 0),
+      })),
+  };
+});
+
+// library.resume：指定剧的断点；不指定则返回最近一次观看的断点。
+register('library.resume', (params = {}) => {
+  let playback = {};
+  try { playback = userStore.getPlayback() || {}; } catch (_) { /* store 未初始化即空 */ }
+  const seriesId = String(params.seriesId || params.series_id || '');
+  if (seriesId) {
+    const record = playback[seriesId];
+    if (!record) return { found: false };
+    return { found: true, seriesId, vid_index: record.vid_index, currentTime: record.currentTime, updatedAt: record.updatedAt };
+  }
+  const latest = Object.entries(playback)
+    .filter(([, record]) => record && Number.isFinite(record.updatedAt) && Number(record.vid_index) > 0)
+    .sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
+  if (!latest) return { found: false };
+  return { found: true, seriesId: latest[0], vid_index: latest[1].vid_index, currentTime: latest[1].currentTime, updatedAt: latest[1].updatedAt };
+});
+
+// account.status：读持久化会话（文件不存在即未登录）。
+register('account.status', () => readAccountSession());
+
+// account.login：扫码登录本体未接线（账号 phase 实测后开通，
+// 需移植 account-session + official-web-playback + media-url-manager）。
+// 返回明确的未接线错误，不假装登录成功；danmaku.send 仍走 SEND_NOT_WIRED 语义。
+register('account.login', () => {
+  const status = readAccountSession();
+  if (status.loggedIn) return { success: true, ...status };
+  return { success: false, error: '扫码登录尚未接线（账号 phase 实测后开通）。', code: 'ACCOUNT_LOGIN_NOT_WIRED' };
+});
+
+register('account.logout', () => {
+  clearAccountSession();
+  return { success: true };
+});
+
+// account.sync：云端书架/历史同步需登录态；未登录时明确报错，
+// 已登录时当前版本无可同步内容（同步端点待账号 phase），如实返回。
+register('account.sync', () => {
+  const status = readAccountSession();
+  if (!status.loggedIn) return { success: false, error: '未登录红果账号', code: 'ACCOUNT_NOT_LOGGED_IN' };
+  return { success: true, note: '云端同步端点待账号 phase 接线，当前无可同步内容。' };
+});
+
 // ---- 占位动作（§9 命名空间齐全，业务留给对应 phase；只注册、不实现） ----
 
-registerPlaceholder('search.query');
 registerPlaceholder('search.suggest');
-
-registerPlaceholder('catalog.home');
-registerPlaceholder('catalog.detail');
-registerPlaceholder('catalog.ranking');
-
-registerPlaceholder('library.history');
-registerPlaceholder('library.favorites');
-registerPlaceholder('library.resume');
-
-registerPlaceholder('account.status');
-registerPlaceholder('account.login');
-registerPlaceholder('account.logout');
-registerPlaceholder('account.sync');
 
 registerPlaceholder('shell.bossKey');
 registerPlaceholder('shell.toggleTray');
