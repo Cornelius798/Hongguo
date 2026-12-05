@@ -82,7 +82,7 @@ test('未知动作返回 { ok:false } 且不抛', async (t) => {
 test('占位动作返回 not implemented，不提前实现业务', async (t) => {
   freshService(t);
   for (const action of ['search.query', 'catalog.home',
-    'library.history', 'account.status', 'danmaku.fetch', 'download.create',
+    'library.history', 'account.status',
     'shell.bossKey', 'observability.selfCheck']) {
     const r = await service.call(action, {});
     assert.equal(r.ok, false, action);
@@ -556,4 +556,220 @@ test('cover.resolve 返回结果总带排版卡 placeholder', async (t) => {
   assert.equal(r.ok, true);
   assert.equal(r.result.placeholder.tier, 'typography');
   assert.equal(r.result.placeholder.title, 'test-series');
+});
+
+// ---- Phase 4：弹幕 + 下载 ----
+
+const DANMAKU_SERIES = '7503745441910017049';
+const DANMAKU_VID = '7503780574541122622';
+
+// 100 字节假片源：Range 感知，离线。
+function fakeDownloadFetch(data) {
+  return async (url, { headers = {} } = {}) => {
+    const range = headers.Range || headers.range;
+    let start = 0;
+    let status = 200;
+    if (typeof range === 'string') {
+      const match = /^bytes=(\d+)-/.exec(range);
+      if (match) { start = Number(match[1]); status = 206; }
+    }
+    const slice = data.subarray(start);
+    return {
+      status,
+      headers: {
+        get(name) {
+          const lower = String(name).toLowerCase();
+          if (lower === 'content-range') return status === 206 ? `bytes ${start}-${data.length - 1}/${data.length}` : null;
+          if (lower === 'content-length') return String(data.length);
+          return null;
+        },
+      },
+      body: new ReadableStream({
+        start(controller) { controller.enqueue(slice); controller.close(); },
+      }),
+    };
+  };
+}
+
+function fakeDownloadResolve() {
+  return async () => ({
+    url: 'https://cdn.example.test/v.mp4',
+    codec: 'h264',
+    qualities: ['1080p', '720p'],
+    defaultQuality: '1080p',
+    fallbackChain: ['1080p', '720p', 'auto'],
+    contentKey: null,
+    spadeA: null,
+    source: 'test',
+    channel: 'test',
+  });
+}
+
+test('danmaku.fetch 接真实取源：非法编号直接拒绝，不发网络', async (t) => {
+  freshService(t);
+  const r = await service.call('danmaku.fetch', { seriesId: 'hema:123', vid: '1' });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.success, false);
+  assert.match(r.result.error, /仅红果来源/);
+});
+
+test('danmaku.layout：纯函数轨道分配，播放器接线点', async (t) => {
+  freshService(t);
+  const r = await service.call('danmaku.layout', {
+    items: [
+      { time: 1, text: '好家伙', color: '#FFFFFF', mode: 'scroll', likes: 0, id: '' },
+      { time: 1, text: '第二条', color: '#FFFFFF', mode: 'scroll', likes: 0, id: '' },
+    ],
+    now: 0,
+    width: 1280,
+    trackCount: 2,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.placed.length, 2);
+  assert.deepEqual(r.result.placed.map((entry) => entry.track), [0, 1]);
+  assert.equal(r.result.stats.speedPxPerSec, 130);
+});
+
+test('danmaku.send 未登录时返回明确的 NOT_LOGGED_IN（不静默失败）', async (t) => {
+  freshService(t);
+  const r = await service.call('danmaku.send', {
+    seriesId: DANMAKU_SERIES, vid: DANMAKU_VID, text: '好家伙',
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.success, false);
+  assert.equal(r.result.code, 'NOT_LOGGED_IN');
+  assert.match(r.result.error, /需先登录/);
+});
+
+test('danmaku.send 已登录但发送通道未接线时返回 SEND_NOT_WIRED', async (t) => {
+  freshService(t);
+  service.__setLoginStatusProviderForTests(async () => ({ loggedIn: true }));
+  const r = await service.call('danmaku.send', {
+    seriesId: DANMAKU_SERIES, vid: DANMAKU_VID, text: '好家伙',
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.success, false);
+  assert.equal(r.result.code, 'SEND_NOT_WIRED');
+});
+
+test('download.create 单集 + list + 完成落盘（假取流/假传输，离线）', async (t) => {
+  const { dir } = freshService(t);
+  const data = Buffer.alloc(100);
+  for (let i = 0; i < 100; i++) data[i] = i % 251;
+  service.__setDownloadDepsForTests({
+    resolveStream: fakeDownloadResolve(),
+    fetchImpl: fakeDownloadFetch(data),
+  });
+  const created = await service.call('download.create', {
+    seriesId: DANMAKU_SERIES, seriesTitle: '剧名', vid: DANMAKU_VID, vidIndex: 1,
+    episodeTitle: '第一集', episodeCount: 10,
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.result.created.length, 1);
+  assert.equal(created.result.errors.length, 0);
+  const taskId = created.result.created[0].id;
+  let view = null;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const listed = await service.call('download.list', {});
+    view = listed.result.find((entry) => entry.id === taskId);
+    if (view && (view.status === 'completed' || view.status === 'failed')) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(view.status, 'completed', view.error || '');
+  assert.equal(view.verified, true);
+  assert.deepEqual(fs.readFileSync(path.join(dir, 'downloads', '剧名', '01 - 第一集.mp4')), data);
+});
+
+test('download.create 批量选集：selection 过滤 + 缺 vid 的集进 errors', async (t) => {
+  const { dir } = freshService(t);
+  service.__setDownloadDepsForTests({
+    resolveStream: fakeDownloadResolve(),
+    fetchImpl: fakeDownloadFetch(Buffer.alloc(10)),
+  });
+  const r = await service.call('download.create', {
+    seriesId: DANMAKU_SERIES, seriesTitle: '剧名', episodeCount: 10,
+    episodes: [
+      { vidIndex: 1, vid: DANMAKU_VID, episodeTitle: '第一集' },
+      { vidIndex: 2, vid: '7503780574541122623', episodeTitle: '第二集' },
+      { vidIndex: 3, vid: '7503780574541122624', episodeTitle: '第三集' },
+    ],
+    selection: '1-2',
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.created.length, 2);
+  assert.equal(r.result.errors.length, 0);
+  const listed = await service.call('download.list', {});
+  assert.equal(listed.result.length, 2);
+  // 取消，避免后台下载跑完污染 tmpdir（不影响断言）
+  for (const entry of listed.result) await service.call('download.cancel', { taskId: entry.id });
+  assert.equal((await service.call('download.list', {})).result.length, 0);
+});
+
+test('download.create 参数错误进 errors，不抛到服务外', async (t) => {
+  freshService(t);
+  const r = await service.call('download.create', {
+    seriesId: DANMAKU_SERIES, seriesTitle: '剧名', vid: 'abc', vidIndex: 1,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.created.length, 0);
+  assert.equal(r.result.errors.length, 1);
+  assert.match(r.result.errors[0].error, /vid/);
+});
+
+test('download.pause/resume/cancel 走服务动作（假传输慢速流）', async (t) => {
+  freshService(t);
+  const data = Buffer.alloc(120);
+  const slowFetch = async (url, { headers = {} } = {}) => {
+    const range = headers.Range || headers.range;
+    let start = 0;
+    let status = 200;
+    if (typeof range === 'string') {
+      const match = /^bytes=(\d+)-/.exec(range);
+      if (match) { start = Number(match[1]); status = 206; }
+    }
+    const slice = data.subarray(start);
+    return {
+      status,
+      headers: {
+        get(name) {
+          const lower = String(name).toLowerCase();
+          if (lower === 'content-range') return status === 206 ? `bytes ${start}-${data.length - 1}/${data.length}` : null;
+          if (lower === 'content-length') return String(data.length);
+          return null;
+        },
+      },
+      body: new ReadableStream({
+        async start(controller) {
+          for (let offset = 0; offset < slice.length; offset += 10) {
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            controller.enqueue(slice.subarray(offset, Math.min(slice.length, offset + 10)));
+          }
+          controller.close();
+        },
+      }),
+    };
+  };
+  service.__setDownloadDepsForTests({ resolveStream: fakeDownloadResolve(), fetchImpl: slowFetch });
+  const created = await service.call('download.create', {
+    seriesId: DANMAKU_SERIES, seriesTitle: '剧名', vid: DANMAKU_VID, vidIndex: 5, episodeTitle: '第五集',
+  });
+  const taskId = created.result.created[0].id;
+  let view = null;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const listed = await service.call('download.list', {});
+    view = listed.result.find((entry) => entry.id === taskId);
+    if (view && view.downloadedBytes > 0 && view.downloadedBytes < 120) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(view && view.downloadedBytes > 0, '应已下出部分字节');
+  const paused = await service.call('download.pause', { taskId });
+  assert.equal(paused.ok, true);
+  assert.equal(paused.result.status, 'stopped');
+  const resumed = await service.call('download.resume', { taskId });
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.result.started, true);
+  const cancelled = await service.call('download.cancel', { taskId });
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.result.removed, true);
+  assert.equal((await service.call('download.list', {})).result.length, 0);
 });

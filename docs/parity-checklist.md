@@ -64,22 +64,22 @@
 
 | # | 能力 | 状态 | 证据 / 备注 |
 |---|------|------|-------------|
-| 4.1 | 官方弹幕源 | ✅ 已有 | `danmaku.js` + `danmaku-sign.js` |
-| 4.2 | Danmaku 2.0.10 渲染 | ⏳ 待补 | 渲染器属 UI 层 |
-| 4.3 | 轨道 / 密度规则（固定像素速度、尾随入场不叠字、轨道轮转铺满、高密度自动降字号） | ⏳ 待补 | 渲染规则待 UI 层落 |
-| 4.4 | 发弹幕（需登录） | ⏳ 待补 | 依赖 2.10；评论不做（已定，弹幕覆盖社交层） |
+| 4.1 | 官方弹幕源 | ✅ 已有 | `danmaku.js` + `danmaku-sign.js`；Phase 4 已接：`danmaku.fetch` 真实动作（按集取弹幕，带时间轴） |
+| 4.2 | Danmaku 2.0.10 渲染 | 🟡 部分 | 引擎侧渲染规则已落：`danmaku-layout.js`（固定像素速度、轨道分配、密度控制、降字号）+ `danmaku.layout` 动作；DOM 渲染层属 UI 层，待补（接线点见 `docs/danmaku-download-phase4.md` §1.2） |
+| 4.3 | 轨道 / 密度规则（固定像素速度、尾随入场不叠字、轨道轮转铺满、高密度自动降字号） | 🟡 部分 | 引擎侧规则已落（`danmaku-layout.js`，15 项测试覆盖：尾随不叠字、轮转铺满、轨满丢弃、密度只筛当时可显示、同秒高赞优先）；渲染层待 UI phase 落 |
+| 4.4 | 发弹幕（需登录） | 🟡 部分 | `danmaku.send` 已接：`danmaku-send.js`——未登录返回明确 `NOT_LOGGED_IN`（不静默失败），已登录但通道未接线返回 `SEND_NOT_WIRED`；登录系统与发送端点待账号 phase；评论不做（已定，弹幕覆盖社交层） |
 
 ## 5. 下载
 
 | # | 能力 | 状态 | 证据 / 备注 |
 |---|------|------|-------------|
-| 5.1 | 任务系统 | ✅ 已有 | `download-task-store.js` |
-| 5.2 | 复合区间选集语法 | ⏳ 待补 |  |
-| 5.3 | 命名模板 `{series_title}/{vid_index}/{ep_title}` | ⏳ 待补 |  |
-| 5.4 | 断点续传（含崩溃后孤儿恢复） | ✅ 已有 | `download-resume.js` + `download-temporary.js` |
-| 5.5 | 多线程 Range 拉取 | 🟡 部分 | Range 拉取在 `download-resume.js` / `stream-decrypt-proxy.js`；多线程调度待补 |
+| 5.1 | 任务系统 | ✅ 已有 | `download-task-store.js`；Phase 4 已接：`download-runner.js`（泵 + maxConcurrent 3 槽位）+ `download.create/list/pause/resume/cancel` 真实动作，状态机与统计（速度/进度/剩余）已验 |
+| 5.2 | 复合区间选集语法 | ✅ 已有 | Phase 4：`download-naming.js` 的 `parseEpisodeSelection`（`1-50`、`1-10, 25, 30-45`、`前10`、`后30`，越界直接报错）+ `download.create` 的 `selection` 参数 |
+| 5.3 | 命名模板 `{series_title}/{vid_index}/{ep_title}` | ✅ 已有 | Phase 4：`download-naming.js`（默认 `{series_title}/{vid_index} - {ep_title}.mp4`，集号按全剧集数补零，非法字符清洗）+ `download.create` 落盘 |
+| 5.4 | 断点续传（含崩溃后孤儿恢复） | ✅ 已有 | `download-resume.js` + `download-temporary.js`；Phase 4 已接：`.part` 续传（Range 从 offset 起）+ `store.load()` 崩溃恢复 + `recoverOrphanFromTemp`（临时目录身份校验后找回已收字节），测试覆盖（暂停/续传、孤儿恢复两项端到端） |
+| 5.5 | 多线程 Range 拉取 | 🟡 部分 | Range 拉取在 `download-resume.js` / `stream-decrypt-proxy.js`；Phase 4 是单线程顺序拉取（512 KiB 切片来自流本身）；并行分片需每片独立续传状态，与现有单 `.part` 不兼容，未做 |
 | 5.6 | 合并（下载后合流） | 🟡 部分 | `download-task-store.js` 有合并标记；合并执行器 `merge-plan` 未抄入，待补 |
-| 5.7 | NAS 落盘规范（视频 / 封面 / 简介 / NFO 同层保存） | ⏳ 待补 |  |
+| 5.7 | NAS 落盘规范（视频 / 封面 / 简介 / NFO 同层保存） | ✅ 已有 | Phase 4：`download-naming.js` 的 `buildNasLayout`（视频/同名封面/同名 NFO/剧 NFO 同层）+ runner 完成时写 NFO、顺带拉封面（有 `coverUrl` 时）；默认下载目录 `<userData>/downloads`（便携） |
 
 ## 6. 播放
 
@@ -127,8 +127,8 @@ Phase 0 只实现 `core.ping` 与 `cover.resolve` 两个动作验证通路，其
 | `search.*` / `catalog.*` | §2 内容 | `catalog.nextSeason` ✅（Phase 2）；其余待补 |
 | `library.*` | §2 历史 / 收藏 / 续播 | 待补 |
 | `account.*` | §2 登录 / 同步 | 待补 |
-| `danmaku.*` | §4 弹幕 | 待补 |
-| `download.*` | §5 下载 | 待补 |
+| `danmaku.*` | §4 弹幕 | `danmaku.fetch` / `danmaku.layout` / `danmaku.send` ✅（Phase 4） |
+| `download.*` | §5 下载 | `download.create` / `download.list` / `download.pause` / `download.resume` / `download.cancel` ✅（Phase 4） |
 | `playback.*` | §6 播放 | `playback.prepare` / `playback.prefetch` / `playback.quality` ✅（Phase 2） |
 | `shell.*` | §7 壳层 | 待补 |
 | `observability.*` | §8 可观测 | 待补 |
@@ -136,4 +136,4 @@ Phase 0 只实现 `core.ping` 与 `cover.resolve` 两个动作验证通路，其
 ## 统计
 
 - 条目总数：62（取流 15、内容 11、封面 7、弹幕 4、下载 7、播放 8、壳层 6、可观测 4）
-- ✅ 已有：16　🟡 部分：15　⏳ 待补：31
+- ✅ 已有：19　🟡 部分：18　⏳ 待补：25

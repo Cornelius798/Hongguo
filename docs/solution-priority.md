@@ -93,6 +93,25 @@ Phase 3 只做封面（预解析接通、多源降级验通、分级占位、失
 | `coverImageModel.mjs` Map 上限（审计小项） | 2 融合（引擎侧）+ 留给 UI phase（渲染层） | 引擎侧 `memoryUrlCache` / `memoryByteIndex` 已有 360 条上限（Phase 3 复核，测试覆盖）；渲染层模型在新项目不存在（duanju-zero 旧壳坐标），重建时再加条数上限 |
 | 逆向 | — | Phase 3 不做。封面逆向需求轻（调研 §7：只需摸清各端点封面字段与 URL 有效期/格式变体），本 phase 只做工程链路（多源降级 + 双层缓存 + 分级占位） |
 
+## Phase 4 每个关键模块走了哪一级
+
+Phase 4 只做弹幕 + 下载（引擎侧：取源接线、渲染规则、发弹幕未登录错误、
+任务系统接线、断点续传与孤儿恢复、命名模板与 NAS 落盘、ByteVC2 下载侧过滤），
+不做 UI（播放器弹幕层、下载管理页）、登录系统、播放器 UI，不碰
+`multi_video_model/v1/` 与 `video_model/v1/` 的冲突结论。
+
+| 模块 | 级别 | 说明 |
+|------|------|------|
+| 弹幕取源接线（`danmaku.fetch`） | 2 融合 | duanju-zero 自有、已验证的 `danmaku.js`（官方弹幕源 + 签名 + 分页 + 失败语义），只接线、不改逻辑 |
+| 渲染规则（`danmaku-layout.js`） | 1 借鉴（Danmaku 2.0.10 固定速度模型 + miaoxiaohu/dddmiku 轨道/密度思路） | 只借思路与做法，不复制代码；固定速度/轨道分配/密度过滤/降字号是本项目自研纯函数，15 项测试覆盖；DOM 渲染层留给 UI phase |
+| 发弹幕未登录错误（`danmaku.send`） | 2 融合 + 待账号 phase | 参数校验与请求体形状是自有实现；登录检查走注入的 `getLoginStatus`（默认未登录，账号 phase 注入真实状态）；发送端点待账号 phase 实测确认，未登录/未接线时都返回明确错误，不编造端点、不静默失败 |
+| 下载任务系统接线（`download-runner.js` + `download.*`） | 1 借鉴（zhenyong97/327 任务系统思路）+ 2 融合 | 借鉴任务系统形态（任务列表/状态机/统计）；融合 duanju-zero 自有 `download-task-store.js` 状态机（只接线、不改逻辑）；泵 + 槽位 + 统计是本项目新增 |
+| 断点续传 + 孤儿恢复 | 2 融合 | duanju-zero 自有、已验证的 `download-resume.js`（.part 续传）+ `download-temporary.js`（owner-marker 临时目录 + 身份校验），只接线；与 `download-temporary.js` 的分工有意调整：状态机由执行器独占，不接它的 taskStore 绑定（否则两边各 tryStart 一次撞 INVALID_TRANSITION） |
+| 命名模板 + 复合区间选集 + NAS 落盘 | 1 借鉴（zhenyong97/327 命名模板与选集语法思路 + yuchen0x1 NAS 规范） | 只借思路；模板渲染/选集解析/NAS 布局是本项目自研纯函数，10 项测试覆盖 |
+| ByteVC2 下载侧过滤 | 2 融合 | Phase 2 修法②的复用：无 librempeg 时沿 `fallbackChain` 逐档重取可播编码，无档可降时任务失败并明说；不绕过过滤 |
+| 多线程 Range | 未做 | 单线程顺序拉取已满足“下完”；并行分片需每片独立续传状态，与现有单 `.part` 不兼容，改动面超出 Phase 4 范围；parity 5.5 仍为 🟡 部分 |
+| 逆向 | — | Phase 4 不做 |
+
 ## 后续 phase 的用法
 
 每个模块定方案时，先在 `docs/parity-checklist.md` 里找到对应条目，再按本文件四级顺序定：

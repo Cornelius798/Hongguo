@@ -11,6 +11,10 @@
 //     playback.prefetch / playback.quality / catalog.nextSeason。
 //     Phase 3 已接线：cover.prefetch（详情页打开即整部剧入预解析队列，
 //     真实动作）/ cover.stats（含失败率埋点与预解析队列状态）。
+//     Phase 4 已接线：danmaku.fetch（真实官方源）/ danmaku.layout
+//     （渲染规则纯函数）/ danmaku.send（未登录返回明确错误，登录待账号
+//     phase）/ download.create / download.list / download.pause /
+//     download.resume / download.cancel（下载执行器，断点续传 + 孤儿恢复）。
 //   - 单个动作失败（抛错/超时/参数非法）只返回 { ok:false }，不拖垮服务；
 //   - 协议 profile（protocol-profile.js）只含协议数据（端点、字段表、超时、重试），
 //     不含开关与指令；启动加载随包基线并 Ed25519 强制验签，远端覆盖默认关闭。
@@ -32,6 +36,12 @@ const seriesSearch = require('./series-search');
 const { searchApp } = require('./hongguo-app-search');
 const streamingPlayback = require('./streaming-playback');
 const codecCapability = require('./codec-capability');
+const danmaku = require('./danmaku');
+const danmakuLayout = require('./danmaku-layout');
+const { sendDanmaku } = require('./danmaku-send');
+const { parseEpisodeSelection } = require('./download-naming');
+const { createDownloadTaskStore } = require('./download-task-store');
+const { createDownloadRunner } = require('./download-runner');
 
 const PACKAGE_JSON_PATH = path.resolve(__dirname, '..', '..', 'package.json');
 
@@ -57,6 +67,12 @@ let stopped = false;
 let initError = '';
 let profileRemoteUrl = '';
 let lastRemoteCheck = null; // { at, ok, error?, version? }
+let serviceUserDataDir = '';
+let serviceDownloadDir = '';
+let downloadStore = null;
+let downloadRunner = null;
+let loginStatusProvider = null; // 账号 phase 注入（() => Promise<{loggedIn}>）；未注入时一律未登录
+let downloadDepsOverride = null; // 仅测试注入：{ resolveStream, fetchImpl, streaming }
 
 function register(action, handler, { timeoutMs = DEFAULT_ACTION_TIMEOUT_MS, implemented = true } = {}) {
   if (typeof action !== 'string' || !action || typeof handler !== 'function') {
@@ -386,10 +402,13 @@ async function findNextSeasonFor(seriesId, seriesTitle, localCandidates = [], de
 // 崩溃隔离：单个动作异常/超时只影响本次调用（见 call 的 try/catch 与竞态超时）；
 // 主进程全局异常处理在 main.js（uncaughtException / unhandledRejection 写日志 + 弹框 + 退出）。
 
-function init({ userDataDir, profileRemoteUrl: remoteUrl, appVersion = '', publicKey, baselinePath, remoteSignerUrl, streamingFetchImpl: fetchImpl } = {}) {
+function init({ userDataDir, profileRemoteUrl: remoteUrl, appVersion = '', publicKey, baselinePath, remoteSignerUrl, streamingFetchImpl: fetchImpl, downloadDir, loginStatusProvider: loginProvider } = {}) {
   if (started) return profileStatus();
   started = true;
   if (typeof remoteUrl === 'string' && remoteUrl.trim()) profileRemoteUrl = remoteUrl.trim();
+  if (typeof userDataDir === 'string' && userDataDir) serviceUserDataDir = userDataDir;
+  if (typeof downloadDir === 'string' && downloadDir.trim()) serviceDownloadDir = downloadDir.trim();
+  if (typeof loginProvider === 'function') loginStatusProvider = loginProvider;
   // 远程签名服务地址（Phase 2 签名双轨）：main.js 从环境变量
   // HONGUO_REMOTE_SIGNER_URL 传入；未配置时留在本地轨，如实上报。
   if (typeof remoteSignerUrl === 'string' && remoteSignerUrl.trim()) {
@@ -437,6 +456,12 @@ function __resetForTests() {
   initError = '';
   profileRemoteUrl = '';
   lastRemoteCheck = null;
+  serviceUserDataDir = '';
+  serviceDownloadDir = '';
+  downloadStore = null;
+  downloadRunner = null;
+  loginStatusProvider = null;
+  downloadDepsOverride = null;
   profile.__resetForTests();
   coverResolver.resetConfiguration();
   coverPrefetch.__resetForTests();
@@ -450,6 +475,174 @@ function __resetForTests() {
 function __setSeasonSearchForTests(fn) {
   seasonSearchFn = typeof fn === 'function' ? fn : null;
 }
+
+// ---- 下载执行器（Phase 4，懒加载） ----
+//
+// 首次调用下载动作时建 store + runner，并做启动恢复：
+// store.load() 把上次崩溃残留的 downloading 打回 queued（字节数保留，
+// 可续传），任务本身不自动开下——paused/queued 是用户显式状态，
+// 由用户点恢复或新建下载时泵统一调度。
+function getDownloadRunner() {
+  if (!serviceUserDataDir) throw new Error('下载服务未初始化（service.init 未传 userDataDir）');
+  if (!downloadRunner) {
+    downloadStore = createDownloadTaskStore({ userDataDir: serviceUserDataDir });
+    downloadRunner = createDownloadRunner({
+      store: downloadStore,
+      userDataDir: serviceUserDataDir,
+      downloadDir: serviceDownloadDir || undefined,
+      streamingFetchImpl: streamingFetchImpl || undefined,
+      ...(downloadDepsOverride || {}),
+    });
+    downloadRunner.recoverOnStartup();
+  }
+  return downloadRunner;
+}
+
+function __setLoginStatusProviderForTests(fn) {
+  loginStatusProvider = typeof fn === 'function' ? fn : null;
+}
+
+function __setDownloadDepsForTests(deps) {
+  downloadDepsOverride = deps && typeof deps === 'object' ? deps : null;
+}
+
+// ---- 真实动作（Phase 4 接线：弹幕 + 下载） ----
+
+// danmaku.fetch：接真实官方弹幕源（danmaku.js，带时间轴，按集取）。
+// params：{ seriesId, vid, fresh?, limit? }。
+register('danmaku.fetch', async (params = {}) => {
+  const result = await danmaku.fetchDanmaku({
+    seriesId: typeof params.seriesId === 'string' ? params.seriesId : '',
+    vid: typeof params.vid === 'string' ? params.vid : '',
+    fresh: params.fresh === true,
+    limit: Number.isInteger(params.limit) ? params.limit : undefined,
+  });
+  return result;
+});
+
+// danmaku.layout：弹幕渲染规则（danmaku-layout.js，纯函数，不发网络）。
+// 播放器 UI phase 的接线点：取到 danmaku.fetch 的 items 后，
+// 按当前播放时间 + 容器尺寸调本动作，拿 placed（轨道/入场时刻/字号）渲染。
+// params：{ items, now, width?, trackCount?, speedPxPerSec?, fontSize? }。
+register('danmaku.layout', (params = {}) => {
+  if (!Array.isArray(params.items)) throw new Error('danmaku.layout 需要 items 数组');
+  return danmakuLayout.layoutDanmaku(params.items, Number(params.now) || 0, {
+    width: Number(params.width) > 0 ? Number(params.width) : undefined,
+    trackCount: Number(params.trackCount) > 0 ? Math.trunc(Number(params.trackCount)) : undefined,
+    speedPxPerSec: Number(params.speedPxPerSec) > 0 ? Number(params.speedPxPerSec) : undefined,
+    fontSize: Number(params.fontSize) > 0 ? Number(params.fontSize) : undefined,
+  });
+});
+
+// danmaku.send：发弹幕需登录（用户已定）。本 phase 不做登录系统：
+// 未登录时返回明确的 NOT_LOGGED_IN 错误（sendDanmaku 内做，绝不静默失败）；
+// 登录状态由账号 phase 注入（init 的 loginStatusProvider）；
+// 已登录但发送通道未接线时返回 SEND_NOT_WIRED（端点待账号 phase 实测确认）。
+register('danmaku.send', async (params = {}) => {
+  const result = await sendDanmaku({
+    seriesId: typeof params.seriesId === 'string' ? params.seriesId : '',
+    vid: typeof params.vid === 'string' ? params.vid : '',
+    text: typeof params.text === 'string' ? params.text : '',
+    time: params.time === undefined ? 0 : Number(params.time),
+    color: typeof params.color === 'string' ? params.color : undefined,
+    mode: typeof params.mode === 'string' ? params.mode : undefined,
+    ...(loginStatusProvider ? { getLoginStatus: loginStatusProvider } : {}),
+  });
+  return result;
+});
+
+// download.create：建下载任务（单个或批量）。
+// 单集 params：{ seriesId, seriesTitle, vid, vidIndex, episodeTitle?,
+//   quality?, contentType?, downloadDir?, template?, episodeCount?, coverUrl? }。
+// 批量 params：episodes: [{ vidIndex, vid, episodeTitle?, coverUrl? }]，
+//   可配 selection（复合区间语法 "1-10, 25, 30-45"，见 download-naming.js）
+//   只下选中的集；selection 越界直接报错，不静默截断。
+// 返回 { created: [视图], skipped: [{vidIndex, reason}], errors: [{vidIndex, error}] }；
+// 建好即入泵（槽位默认 3，满了排队）。
+register('download.create', async (params = {}) => {
+  const runner = getDownloadRunner();
+  const seriesId = typeof params.seriesId === 'string' ? params.seriesId : '';
+  const seriesTitle = typeof params.seriesTitle === 'string' ? params.seriesTitle : '';
+  const episodeCount = Number(params.episodeCount) > 0 ? Math.trunc(Number(params.episodeCount)) : 0;
+  let episodes = [];
+  if (Array.isArray(params.episodes) && params.episodes.length) {
+    episodes = params.episodes.map((episode) => ({
+      vidIndex: Number(episode?.vidIndex),
+      vid: typeof episode?.vid === 'string' ? episode.vid : '',
+      episodeTitle: typeof episode?.episodeTitle === 'string' ? episode.episodeTitle : (typeof episode?.title === 'string' ? episode.title : ''),
+      coverUrl: typeof episode?.coverUrl === 'string' ? episode.coverUrl : undefined,
+    }));
+  } else {
+    episodes = [{
+      vidIndex: Number(params.vidIndex),
+      vid: typeof params.vid === 'string' ? params.vid : '',
+      episodeTitle: typeof params.episodeTitle === 'string' ? params.episodeTitle : (typeof params.title === 'string' ? params.title : ''),
+      coverUrl: typeof params.coverUrl === 'string' ? params.coverUrl : undefined,
+    }];
+  }
+  if (typeof params.selection === 'string' && params.selection.trim()) {
+    const wanted = new Set(parseEpisodeSelection(params.selection, episodeCount));
+    episodes = episodes.filter((episode) => wanted.has(episode.vidIndex));
+    const have = new Set(episodes.map((episode) => episode.vidIndex));
+    const missing = [...wanted].filter((index) => !have.has(index));
+    if (missing.length) {
+      throw new Error(`选集里第 ${missing.join('、')} 集没有可用的分集编号（vid），无法建下载任务`);
+    }
+  }
+  if (!episodes.length) throw new Error('download.create 需要至少一集（episodes 或 vid/vidIndex）');
+  const created = [];
+  const skipped = [];
+  const errors = [];
+  for (const episode of episodes) {
+    try {
+      const result = runner.create({
+        seriesId,
+        seriesTitle,
+        vid: episode.vid,
+        vidIndex: episode.vidIndex,
+        episodeTitle: episode.episodeTitle,
+        quality: typeof params.quality === 'string' ? params.quality : 'auto',
+        contentType: typeof params.contentType === 'string' ? params.contentType : '1004',
+        downloadDir: typeof params.downloadDir === 'string' ? params.downloadDir : undefined,
+        template: typeof params.template === 'string' ? params.template : undefined,
+        episodeCount,
+        coverUrl: episode.coverUrl,
+      });
+      if (result.created) created.push(result.task);
+      else skipped.push({ vidIndex: episode.vidIndex, reason: result.reason || '已存在' });
+    } catch (error) {
+      errors.push({ vidIndex: episode.vidIndex, error: error?.message || String(error) });
+    }
+  }
+  return { created, skipped, errors };
+});
+
+// download.list：任务列表 + 实时统计（速度/进度/剩余时间，下载中才有值）。
+register('download.list', (params = {}) => {
+  const runner = getDownloadRunner();
+  const filter = {};
+  if (typeof params.state === 'string' && params.state) filter.state = params.state;
+  if (typeof params.seriesId === 'string' && params.seriesId) filter.seriesId = params.seriesId;
+  return runner.list(Object.keys(filter).length ? filter : undefined);
+});
+
+// download.pause / download.resume / download.cancel：
+// 状态机转移（见 download-task-store.js）；pause/resume/cancel 返回任务视图
+// （cancel 返回 { removed: true, id }）。
+register('download.pause', async (params = {}) => {
+  const runner = getDownloadRunner();
+  return runner.pause(String(params.taskId || params.id || ''));
+});
+
+register('download.resume', async (params = {}) => {
+  const runner = getDownloadRunner();
+  return runner.resume(String(params.taskId || params.id || ''));
+});
+
+register('download.cancel', async (params = {}) => {
+  const runner = getDownloadRunner();
+  return runner.cancel(String(params.taskId || params.id || ''));
+});
 
 // ---- 真实动作（Phase 2 接线） ----
 
@@ -660,15 +853,6 @@ registerPlaceholder('account.login');
 registerPlaceholder('account.logout');
 registerPlaceholder('account.sync');
 
-registerPlaceholder('danmaku.fetch');
-registerPlaceholder('danmaku.send');
-
-registerPlaceholder('download.create');
-registerPlaceholder('download.list');
-registerPlaceholder('download.pause');
-registerPlaceholder('download.resume');
-registerPlaceholder('download.cancel');
-
 registerPlaceholder('shell.bossKey');
 registerPlaceholder('shell.toggleTray');
 registerPlaceholder('shell.toggleMiniWindow');
@@ -687,6 +871,8 @@ module.exports = {
   shutdown,
   refreshRemoteProfile,
   profileStatus,
+  __setLoginStatusProviderForTests,
+  __setDownloadDepsForTests,
   actions,
   SERVICE_VERSION,
   DEFAULT_ACTION_TIMEOUT_MS,
