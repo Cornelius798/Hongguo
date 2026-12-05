@@ -1,7 +1,61 @@
 {
+  "name": "hongguo-downloader",
+  "version": "1.0.0",
+  "description": "红果短剧 播放与下载",
+  "main": "main.js",
+  "license": "GPL-3.0",
+  "scripts": {
+    "start": "electron .",
+    "dev": "node scripts/dev.js",
+    "dev:react": "vite",
+    "build:react": "vite build",
+    "build": "npm run build:react && electron-builder --win --x64 --publish never",
+    "build:zip": "npm run build:react && electron-builder --win --x64 --publish never --dir && node scripts/make-zip.js",
+    "build:dir": "npm run build:react && electron-builder --win --x64 --publish never --dir",
+    "build:portable": "npm run build:react && electron-builder --win portable --x64 --publish never",
+    "build:installer": "npm run build:react && electron-builder --win nsis --x64 --publish never",
+    "pack": "electron-builder --dir",
+    "zip": "node scripts/make-zip.js",
+    "setup:ffmpeg:mac": "node scripts/setup-ffmpeg-mac.js",
+    "build:mac": "node scripts/setup-ffmpeg-mac.js arm64 x64 && npm run build:react && electron-builder --mac dmg zip --arm64 --x64 --publish never",
+    "build:mac:dir": "node scripts/setup-ffmpeg-mac.js arm64 x64 && npm run build:react && electron-builder --mac --arm64 --x64 --dir --publish never",
+    "test": "node scripts/test.cjs",
+    "lint": "node scripts/check-code-hygiene.cjs",
+    "test:source-pack": "node scripts/source-pack-check.cjs",
+    "setup:software": "node scripts/setup-software-player.cjs",
+    "setup:sdk:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-sdk-playback-win.ps1",
+    "predev": "npm run setup:software",
+    "prebuild:react": "npm run setup:software",
+    "build:linux": "npm run build:react && node scripts/check-linux-media.cjs && electron-builder --linux AppImage --x64 --publish never"
+  },
+  "dependencies": {
+    "axios": "1.20.0",
+    "electron-updater": "6.8.9",
+    "openhongguo": "0.4.1"
+  },
+  "devDependencies": {
+    "@libmedia/avplayer": "1.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "anime4k-webgpu": "1.0.0",
+    "concurrently": "^8.2.2",
+    "electron": "44.11.5",
+    "electron-builder": "26.15.3",
+    "esbuild": "0.21.5",
+    "js-yaml": "4.3.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "semver": "7.7.4",
+    "vite": "^5.4.11",
+    "wait-on": "^7.2.0"
+  },
+  "overrides": {
+    "shell-quote": "1.12.0",
+    "joi": "17.13.9",
+    "source-map-js": "1.2.2"
+  },
   "build": {
-    "appId": "io.github.Cornelius798.Hongguo",
-    "asar": true,
+    "appId": "io.github.jackotom.hongguo-drama-mac",
+    "productName": "红果短剧",
     "directories": {
       "output": "dist"
     },
@@ -11,77 +65,211 @@
       "profile_default.json",
       "profile_default.json.sig",
       "dist-react/**/*",
-      "src/core/**/*",
-      "src/adapter/**/*",
+      "build/sdk-playback/README.txt",
+      "source-packs/**/*",
       "src/native/**/*",
-      "src/store.js",
-      "!src/core/**/*.test.cjs",
-      "!src/core/fixtures/**/*",
-      "!src/core/hongguo-cancellation-fixture.cjs",
-      "!src/**/*.test.cjs"
+      "!src/native/**/*.test.cjs",
+      "!src/native/fixtures/**",
+      "!src/native/*fixture*.cjs",
+      "src/store.js"
     ],
-    "extraResources": [
-      {
-        "from": "build/ffmpeg",
-        "to": "bin",
-        "filter": [
-          "ffmpeg.exe",
-          "ffprobe.exe"
-        ]
-      },
-      {
-        "from": "build",
-        "to": "bin",
-        "filter": [
-          "HEVCVideoExtension.appx"
-        ]
-      }
+    "asar": true,
+    "asarUnpack": [
+      "build/sdk-playback/**/*"
     ],
-    "portable": {
-      "artifactName": "${productName}-${version}-win-x64-portable.${ext}"
-    },
-    "productName": "Hongguo",
+    "artifactName": "hongguo-downloader-1.0-${os}-${arch}.${ext}",
     "win": {
-      "icon": "build/icon.ico",
-      "requestedExecutionLevel": "asInvoker",
+      "files": [
+        "build/sdk-playback/win32-${arch}/hongguo-sdk-playback.exe"
+      ],
       "target": [
         {
+          "target": "nsis",
           "arch": [
             "x64"
-          ],
-          "target": "portable"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "requestedExecutionLevel": "asInvoker",
+      "extraResources": [
+        {
+          "from": "build/ffmpeg",
+          "to": "bin",
+          "filter": [
+            "ffmpeg.exe",
+            "ffprobe.exe",
+            "librempeg.exe",
+            "LIBREMPEG-*",
+            "WINDOWS-*.txt",
+            "COPYING.*",
+            "LICENSE.md",
+            "NV-*"
+          ]
+        },
+        {
+          "from": "build/HEVCVideoExtension.appx",
+          "to": "HEVCVideoExtension.appx"
+        }
+      ],
+      "extraFiles": [
+        {
+          "from": "LICENSE",
+          "to": "LICENSE.txt"
+        },
+        {
+          "from": "NOTICE",
+          "to": "NOTICE.txt"
+        },
+        {
+          "from": "THIRD-PARTY-NOTICES.md",
+          "to": "THIRD-PARTY-NOTICES.md"
         }
       ]
-    }
-  },
-  "dependencies": {
-    "anime4k-webgpu": "^1.0.0",
-    "axios": "1.20.0",
-    "openhongguo": "0.4.1"
-  },
-  "description": "Hongguo — 红果短剧播放与下载（Phase 0：脚手架 + 引擎底子）",
-  "devDependencies": {
-    "@vitejs/plugin-react": "^6.3.1",
-    "electron": "^45.5.0",
-    "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.2",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "vite": "^8.4.0"
+    },
+    "portable": {
+      "artifactName": "Hongguo-1.0-win-x64-portable.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "红果短剧",
+      "artifactName": "hongguo-downloader-1.0-win-x64-setup.${ext}"
+    },
+    "mac": {
+      "files": [
+        "build/sdk-playback/darwin-${arch}/hongguo-sdk-playback"
+      ],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "notarize": false,
+      "minimumSystemVersion": "13.0",
+      "extraResources": [
+        {
+          "from": "build/ffmpeg/darwin-${arch}",
+          "to": "bin",
+          "filter": [
+            "ffmpeg",
+            "ffprobe",
+            "librempeg"
+          ]
+        },
+        {
+          "from": "build/ffmpeg",
+          "to": "bin",
+          "filter": [
+            "COPYING.*",
+            "LICENSE.md",
+            "MACOS-*.txt",
+            "LIBREMPEG-*"
+          ]
+        },
+        {
+          "from": "LICENSE",
+          "to": "LICENSE.txt"
+        },
+        {
+          "from": "NOTICE",
+          "to": "NOTICE.txt"
+        },
+        {
+          "from": "THIRD-PARTY-NOTICES.md",
+          "to": "THIRD-PARTY-NOTICES.md"
+        },
+        {
+          "from": "build/app-update.yml",
+          "to": "app-update.yml"
+        }
+      ],
+      "binaries": [
+        "Contents/Resources/bin/ffmpeg",
+        "Contents/Resources/bin/ffprobe",
+        "Contents/Resources/bin/librempeg"
+      ]
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Cornelius798",
+      "repo": "Hongguo"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "AudioVideo",
+      "icon": "build/icon.png",
+      "executableName": "hongguo-drama",
+      "extraResources": [
+        {
+          "from": "build/ffmpeg/linux-${arch}",
+          "to": "bin",
+          "filter": [
+            "ffmpeg",
+            "ffprobe",
+            "librempeg",
+            "COPYING.*",
+            "LICENSE.md",
+            "*-LICENSE.txt",
+            "LIBREMPEG-*",
+            "LINUX-*"
+          ]
+        },
+        {
+          "from": "LICENSE",
+          "to": "LICENSE.txt"
+        },
+        {
+          "from": "NOTICE",
+          "to": "NOTICE.txt"
+        },
+        {
+          "from": "THIRD-PARTY-NOTICES.md",
+          "to": "THIRD-PARTY-NOTICES.md"
+        }
+      ],
+      "syncDesktopName": true,
+      "artifactName": "hongguo-downloader-1.0-linux-x64.${ext}",
+      "extraFiles": [
+        {
+          "from": "build/linux-AppRun.sh",
+          "to": "AppRun"
+        }
+      ]
+    },
+    "appImage": {
+      "executableArgs": []
+    },
+    "buildVersion": "8.5.1"
   },
   "engines": {
     "node": ">=22.12"
   },
-  "homepage": "https://github.com/Cornelius798/Hongguo",
-  "license": "GPL-3.0",
-  "main": "main.js",
-  "name": "hongguo-downloader",
-  "scripts": {
-    "build:portable": "npm run build:react && electron-builder --win portable --x64 --publish never",
-    "build:react": "vite build",
-    "dev": "vite",
-    "start": "electron .",
-    "test": "node scripts/test.cjs"
-  },
-  "version": "1.0.3"
+  "desktopName": "hongguo-drama.desktop",
+  "homepage": "https://github.com/Cornelius798/Hongguo"
 }

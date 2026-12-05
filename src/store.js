@@ -4,7 +4,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { writeJsonAtomic } = require('./core/atomic-json');
+const { writeJsonAtomic } = require('./native/atomic-json');
 
 let dataFile = null;
 let playbackFile = null;

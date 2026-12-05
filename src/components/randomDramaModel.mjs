@@ -1,9 +1,12 @@
 import { BUILTIN_MEDIA_SOURCES, CUSTOM_SOURCE_ID, normalizeMediaSources } from './mediaSourcesModel.mjs';
 
-export const RANDOM_SOURCES = [['all', '全部来源'], ['hongguo', '红果'], ['xifan', '西饭']];
+export const RANDOM_SOURCES = [['all', '全部来源'], ['hongguo', '红果'], ['xifan', '西饭'], ['hema', '河马']];
 const SOURCE_IDS = {
   hongguo: /^\d{6,30}$/,
   xifan: /^xifan:[a-zA-Z0-9_-]{1,200}:[a-zA-Z0-9_-]{1,200}$/,
+  hema: /^hema:\d{1,30}$/,
+  dramabox: /^dramabox:\d{1,24}$/,
+  reelshort: /^reelshort:[a-zA-Z0-9_]{1,100}:[a-z0-9]+(?:-[a-z0-9]+)*$/,
 };
 
 // IPC requests cannot be aborted in transit; cancellation stops waiting and all subsequent UI/player work.
@@ -55,7 +58,7 @@ export function pickRandomDrama(items, previous, random = Math.random) {
 
 export async function playRecommendedDrama(api, item, { signal, resume = true } = {}) {
   signal?.throwIfAborted();
-  const result = await waitForRequest(api.searchResolve(item.series_id), { signal, message: '分集加载超时，请重试本剧' });
+  const result = await waitForRequest(api.searchResolve(item.series_id, { contentType: item.content_type }), { signal, message: '分集加载超时，请重试本剧' });
   signal?.throwIfAborted();
   if (!result?.success) throw new Error(result?.error || '暂时无法加载这部剧');
   if (String(result.data?.series_id) !== String(item.series_id)) throw new Error('来源返回的剧集不匹配，请重试');

@@ -11,7 +11,7 @@
    整片（含三个按钮）一律 no-drag：之前这里误写成 drag，拖拽区盖住了按钮的上半部，
    导致最小化/最大化/X 只有下沿能点到。按钮本身全局已是 no-drag，但容器必须是 no-drag
    才行——图标（svg）不是 button，点图标会落在容器上。 */
-.player-window-controls { position: absolute; top: 10px; right: 10px; z-index: 6; pointer-events: auto; background: rgba(0, 0, 0, .55); border-radius: 0;  -webkit-app-region: no-drag; }
+.player-window-controls { position: absolute; top: 10px; right: 10px; z-index: 6; pointer-events: auto; background: rgba(0, 0, 0, .55); border-radius: 0; backdrop-filter: blur(6px); -webkit-app-region: no-drag; }
 .player-window-controls .window-controls-btn { width: 38px; min-height: 30px; color: #fff; }
 .player-window-controls .window-controls-btn:hover { background: rgba(255, 255, 255, .16); }
 /* 置顶按钮钉住时高亮（与主界面 pin-toggle 的高亮呼应，黑底上用白色底）。 */

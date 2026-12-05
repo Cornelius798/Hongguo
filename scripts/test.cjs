@@ -1,36 +1,55 @@
-// test.cjs — Phase 0 测试基线：跑 src/core 下已复制模块自带的 *.test.cjs。
-// 只跑单元测试，不跑平台检查（Windows 安装器/媒体夹具等不在 Phase 0 范围）。
-// 每个文件单独 node --test 跑一遍，汇总通过/失败数；单个失败不中断其余文件。
+// Unit and platform checks, including generated real-media decode/recovery fixtures (requires FFmpeg/libx264 and ffprobe).
+// Skips Windows installers, external media fixtures, architecture checks, and Electron GUI launches.
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const coreDir = path.join(root, 'src', 'core');
+const skip = new Set([
+  'check-windows-release.cjs',
+  'check-windows-installer.cjs',
+  'check-windows-sdk-playback.cjs',
+  'check-hls-media.cjs',
+  'check-download-media-validity.cjs',
+  'check-ffmpeg-mac.cjs',
+  'check-merge.cjs',
+  'check-merge-benchmark.cjs',
+  'check-error-boundary.cjs',
+  'check-danmaku-live.cjs',
+  'check-linux-media.cjs',
+  'check-linux-appimage.cjs',
+  'check-docker-release.cjs',
+]);
 
-const tests = fs.readdirSync(coreDir)
-  .filter((name) => name.endsWith('.test.cjs'))
-  .sort()
-  .map((name) => path.join('src', 'core', name));
-
-let passed = 0;
-let failed = 0;
-const failedNames = [];
-
-for (const file of tests) {
-  const result = spawnSync(process.execPath, ['--test', file], { cwd: root, stdio: 'inherit' });
-  if (result.status === 0) {
-    passed++;
-  } else {
-    failed++;
-    failedNames.push(file);
-    console.error(`FAIL ${file} (exit ${result.status})`);
+function run(args) {
+  const result = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit' });
+  if (result.status !== 0) {
+    console.error(`FAIL node ${args.join(' ')}`);
+    process.exitCode = result.status || 1;
   }
+  return result.status === 0;
 }
 
-console.log(`\nnpm test: ${passed} passed, ${failed} failed, ${tests.length} test files`);
-if (failedNames.length) {
-  console.log('failed files:');
-  for (const name of failedNames) console.log(`  - ${name}`);
+const checks = fs.readdirSync(__dirname)
+  .filter((name) => name.startsWith('check-') && name.endsWith('.cjs') && !skip.has(name))
+  .sort();
+
+let failed = 0;
+const unitTests = [
+  'src/components/touchHoldSpeed.test.mjs',
+  ...fs.readdirSync(path.join(root, 'src/components/__tests__')).filter((name) => name.endsWith('.mjs')).map((name) => path.join('src/components/__tests__', name)),
+  ...fs.readdirSync(path.join(root, 'src/native')).filter((name) => name.endsWith('.test.cjs')).map((name) => path.join('src/native', name)),
+];
+if (!run(['--test', ...unitTests])) failed++;
+if (!run(['src/components/check-ui-state.cjs'])) failed++;
+if (!run(['scripts/check-windows-installer.cjs', '--config'])) failed++;
+if (!run(['scripts/check-linux-media.cjs', '--config'])) failed++;
+for (const name of checks) {
+  if (!run([path.join('scripts', name)])) failed++;
+}
+if (failed) {
+  console.error(`npm test: ${failed} command(s) failed`);
   process.exitCode = 1;
+} else {
+  console.log(`npm test: unit tests and ${checks.length + 3} platform checks passed`);
 }

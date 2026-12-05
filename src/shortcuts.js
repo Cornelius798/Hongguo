@@ -9,8 +9,8 @@ export const SHORTCUT_ACTIONS = [
   { id: 'previous', label: '上一集', key: 'arrowup' },
   { id: 'next', label: '下一集', key: 'arrowdown' },
   { id: 'autoNext', label: '切换连播', key: 'a' },
-  { id: 'slower', label: '减速 0.25 倍', key: 's', repeat: true },
-  { id: 'faster', label: '加速 0.25 倍', key: 'd', repeat: true },
+  { id: 'slower', label: '减速播放', key: 's', repeat: true },
+  { id: 'faster', label: '加速播放', key: 'd', repeat: true },
   { id: 'fullscreen', label: '切换全屏', key: 'f' },
 ];
 export const DEFAULT_SHORTCUTS = Object.freeze({
@@ -36,18 +36,18 @@ export function shortcutKey(event) {
   return KEY_PATTERN.test(value) && value !== 'shift+space' ? value : null;
 }
 
-export function formatShortcut(value) {
+export function formatShortcut(value, translate = value => value) {
   const names = { space: '空格', arrowleft: '←', arrowright: '→', arrowup: '↑', arrowdown: '↓' };
-  return value.split('+').map(key => names[key] || (key === 'shift' ? 'Shift' : key.toUpperCase())).join(' + ');
+  return value.split('+').map(key => translate(names[key] || (key === 'shift' ? 'Shift' : key.toUpperCase()))).join(' + ');
 }
 
-export function validateShortcuts(bindings) {
+export function validateShortcuts(bindings, translate = value => value) {
   const seen = new Map();
   for (const action of SHORTCUT_ACTIONS) {
     const key = bindings?.[action.id];
-    if (typeof key !== 'string' || !KEY_PATTERN.test(key) || key === 'shift+space') return `${action.label}的按键不可用`;
+    if (typeof key !== 'string' || !KEY_PATTERN.test(key) || key === 'shift+space') return `${translate(action.label)}的按键不可用`;
     const previous = seen.get(key);
-    if (previous && !(previous.id === 'play' && action.id === 'holdSpeed')) return `与「${previous.label}」冲突，请换一个按键`;
+    if (previous && !(previous.id === 'play' && action.id === 'holdSpeed')) return `与「${translate(previous.label)}」冲突，请换一个按键`;
     seen.set(key, action);
   }
   return '';
@@ -57,7 +57,10 @@ export function readShortcuts() {
   try {
     const stored = JSON.parse(window.localStorage.getItem(SHORTCUT_STORAGE_KEY));
     if (stored && typeof stored === 'object' && stored.holdSpeed === undefined) stored.holdSpeed = stored.play;
-    if (!validateShortcuts(stored)) return Object.fromEntries(SHORTCUT_ACTIONS.map(({ id }) => [id, stored[id]]));
+    if (!validateShortcuts(stored)) return {
+      ...Object.fromEntries(SHORTCUT_ACTIONS.map(({ id }) => [id, stored[id]])),
+      speedStep: normalizeSpeedStep(stored.speedStep),
+    };
   } catch { /* Missing or damaged preferences use the complete default map. */ }
   return { ...DEFAULT_SHORTCUTS };
 }
@@ -65,7 +68,11 @@ export function readShortcuts() {
 export function saveShortcuts(bindings) {
   const error = validateShortcuts(bindings);
   if (error) throw new Error(error);
-  window.localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(bindings));
+  const saved = {
+    ...Object.fromEntries(SHORTCUT_ACTIONS.map(({ id }) => [id, bindings[id]])),
+    speedStep: normalizeSpeedStep(bindings.speedStep),
+  };
+  window.localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(saved));
   window.dispatchEvent(new Event(SHORTCUT_EVENT));
 }
 

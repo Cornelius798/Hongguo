@@ -1,15 +1,19 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { t, useLanguage } from '../i18n';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import './HongguoDownload.css';
-import { Film, Download, CheckSquare, Square, RefreshCw, Folder, Link2, Search, Play } from './icons';
+import { Film, Download, CheckSquare, Square, RefreshCw, Folder, Link2, Search, Play, Heart } from './icons';
+import CoverImage from './CoverImage';
 import SearchPanel from './SearchPanel';
+import { takeDetailSeries, subscribeDetailSeries } from '../detailSelection';
+import { readLocalLibrary, saveLocalSeries, subscribeLocalLibrary } from '../localLibrary';
 import useMediaSources from './useMediaSources';
 import { mediaSourceLabel } from './mediaSourcesModel.mjs';
 import { isSubmitKey, parseEpisodeRange } from './episodeRange';
-import SeasonSwitcher from './SeasonSwitcher';
-import { waitForRequest } from './randomDramaModel.mjs';
 
 
-function HongguoDownload({ onNavigate, active = true, seedTerm = '' }) {
+function HongguoDownload({ onNavigate, active = true }) {
+  useLanguage();
+  const mobile = window.electronAPI.platform === 'android';
   const { sources: mediaSources, revision: sourceRevision } = useMediaSources();
   const [tab, setTab] = useState('search'); // 'search' | 'input'
   const [inputUrl, setInputUrl] = useState('');
@@ -19,7 +23,11 @@ function HongguoDownload({ onNavigate, active = true, seedTerm = '' }) {
 
   // 短剧解析结果
   const [seriesData, setSeriesData] = useState(null); // { series_id, series_title, cover, total, episodes: [...] }
-  const [coverError, setCoverError] = useState(false);
+  const [publicIntro, setPublicIntro] = useState(null);
+  const [introExpanded, setIntroExpanded] = useState(false);
+  const seriesDescription = [seriesData?.description, seriesData?.intro, seriesData?.series_intro]
+    .find(value => typeof value === 'string' && value.trim())?.trim() || '';
+  const description = seriesDescription || (publicIntro?.seriesId === seriesData?.series_id ? publicIntro?.description : '') || '';
   const [selectedVids, setSelectedVids] = useState(new Set());
   const [rangeInput, setRangeInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -34,25 +42,40 @@ function HongguoDownload({ onNavigate, active = true, seedTerm = '' }) {
   const [qualityLoading, setQualityLoading] = useState(true);
   const [openingPlayer, setOpeningPlayer] = useState(false);
   const playPending = useRef(false);
+  // 本机收藏（与剧库/社区共用同一本机记录，只存本机）。
+  const [library, setLibrary] = useState(readLocalLibrary);
+  useEffect(() => subscribeLocalLibrary(setLibrary), []);
+  const isFavorite = !!seriesData && library.items.some(item => item.id === String(seriesData.series_id) && item.favorite);
+  const toggleFavorite = () => {
+    if (!seriesData) return;
+    setLibrary(saveLocalSeries({ id: String(seriesData.series_id), title: seriesData.series_title, cover: seriesData.cover || '', favorite: !isFavorite }));
+  };
   const firstPlayable = seriesData?.episodes.find((ep) => !ep.locked);
   // 评论/弹幕/剧评仅红果来源可取（取数函数都以纯数字 ID 为前置校验）；其它来源隐藏导出勾选。
   const isHongguoSource = /^\d{6,30}$/.test(String(seriesData?.series_id || ''));
   const resolveRequest = useRef(0);
   const pendingResolve = useRef(null);
   const searchVersion = resolveRequest.current;
-  // 全局搜索（Ctrl+K）的种子词到达时必须回到「搜索剧集」页签：
-  // 否则搜索只在隐藏面板里执行，用户看到的仍是「粘贴链接」页，表现为 Ctrl+K 搜索无反应。
-  useEffect(() => { if (seedTerm) setTab('search'); }, [seedTerm]);
-  // 换剧后重置封面失败标记，避免上一部的破图状态延续到新封面。
-  useEffect(() => { setCoverError(false); }, [seriesData?.series_id, seriesData?.cover]);
+
+  useEffect(() => {
+    setIntroExpanded(false);
+    setPublicIntro(null);
+    if (!seriesData || seriesDescription || !/^\d{6,30}$/.test(String(seriesData.series_id))) return;
+    let cancelled = false;
+    const seriesId = seriesData.series_id;
+    setPublicIntro({ seriesId, loading: true });
+    Promise.resolve().then(() => window.electronAPI.getPublicDetails(seriesId)).then(data => {
+      if (cancelled) return;
+      const intro = data?.success && String(data.series_id) === String(seriesId) && typeof data.description === 'string' ? data.description.trim() : '';
+      setPublicIntro({ seriesId, description: intro, loading: false, failed: !data?.success });
+    }).catch(() => {
+      if (!cancelled) setPublicIntro({ seriesId, loading: false, failed: true });
+    });
+    return () => { cancelled = true; };
+  }, [seriesData, seriesDescription]);
 
   useEffect(() => () => { resolveRequest.current++; }, []);
-  useEffect(() => {
-    if (active) return;
-    resolveRequest.current++;
-    pendingResolve.current = null;
-    setLoading(false);
-  }, [active]);
+  useEffect(() => { if (!active) { resolveRequest.current++; playPending.current = false; setLoading(false); pendingResolve.current = null; } }, [active]);
   useEffect(() => {
     resolveRequest.current++; pendingResolve.current = null; setLoading(false);
     setSeriesData(current => current?.series_id?.startsWith('custom:') ? null : current);
@@ -108,20 +131,8 @@ function HongguoDownload({ onNavigate, active = true, seedTerm = '' }) {
     setTab(next);
   };
 
-  const handleModeKeyDown = event => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const modes = ['search', 'input'];
-    const index = modes.indexOf(tab);
-    const nextIndex = { ArrowRight: (index + 1) % modes.length, ArrowLeft: (index + modes.length - 1) % modes.length, Home: 0, End: modes.length - 1 }[event.key];
-    if (nextIndex === undefined) return;
-    event.preventDefault();
-    switchTab(modes[nextIndex]);
-    event.currentTarget.querySelectorAll('[role="tab"]')[nextIndex]?.focus();
-  };
-
-  // 搜索选中一部剧后：复用既有的选集下载界面
-  const handleSeriesFromSearch = (data) => {
-    if (searchVersion !== resolveRequest.current) return;
+  // 把一部已解析的剧集展示为详情（选集下载界面）；搜索与详情交接共用。
+  const showSeriesDetail = useCallback((data) => {
     resolveRequest.current++;
     setLoading(false);
     setRangeInput('');
@@ -132,6 +143,64 @@ function HongguoDownload({ onNavigate, active = true, seedTerm = '' }) {
     setSelectedVids(new Set(data.episodes.filter((ep) => !ep.locked).map((ep) => ep.vid)));
     setSuccessMsg(`已选中《${data.series_title}》共 ${data.total} 集，可直接播放或提交下载`);
     document.querySelector('.main-content:not([hidden])')?.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  // 详情交接：按 series_id 用既有的 searchResolve 拉全集，再走详情展示。
+  const loadDetailSeries = useCallback(async (seriesId) => {
+    const request = ++resolveRequest.current;
+    pendingResolve.current = null;
+    setLoading(true);
+    setRangeInput('');
+    setErrorMsg('');
+    setSuccessMsg('');
+    setSeriesData(null);
+    clearTextExport();
+    setSelectedVids(new Set());
+    try {
+      const res = await window.electronAPI.searchResolve(seriesId);
+      if (request !== resolveRequest.current) return;
+      if (res?.success && res.data) {
+        showSeriesDetail(res.data);
+      } else {
+        setErrorMsg(res?.error || '拉取分集失败');
+      }
+    } catch (error) {
+      if (request === resolveRequest.current) setErrorMsg('拉取分集异常: ' + error.message);
+    } finally {
+      if (request === resolveRequest.current) setLoading(false);
+    }
+  }, [showSeriesDetail]);
+
+  // 详情交接（新壳 v2.0.0）：其它视图 setDetailSeries(id) 后跳到本页时，
+  // 挂载/激活时取走待处理的 id；已挂载时订阅也会即时送达。
+  useEffect(() => {
+    if (!active) return undefined;
+    const id = takeDetailSeries();
+    if (id) void loadDetailSeries(id);
+    return undefined;
+  }, [active, loadDetailSeries]);
+
+  useEffect(() => subscribeDetailSeries((pendingId) => {
+    if (!pendingId) return;
+    const id = takeDetailSeries();
+    if (id) void loadDetailSeries(id);
+  }), [loadDetailSeries]);
+
+  // 搜索选中一部剧后：复用既有的选集下载界面
+  const handleSeriesFromSearch = async (data, viewDetails = false) => {
+    if (searchVersion !== resolveRequest.current) return;
+    if (mobile && !viewDetails) {
+      if (playPending.current) return;
+      const first = data.episodes.find(ep => !ep.locked);
+      if (!first) throw new Error('来源尚未开放可播放集数');
+      playPending.current = true;
+      try {
+        const result = await window.electronAPI.playSeries({ seriesId: data.series_id, resume: true });
+        if (!result?.success) throw new Error(result?.error || '打开播放器失败，请重试');
+      } finally { playPending.current = false; }
+      return;
+    }
+    showSeriesDetail(data);
   };
 
   // 解析红果短剧
@@ -153,55 +222,24 @@ function HongguoDownload({ onNavigate, active = true, seedTerm = '' }) {
     setSelectedVids(new Set());
 
     try {
-      const res = await waitForRequest(window.electronAPI.hongguoResolve(value), { message: '分集加载超时，请重试本剧' });
+      const res = await window.electronAPI.hongguoResolve(value);
       if (request !== resolveRequest.current) return;
       if (res?.success && res.data) {
         setSeriesData(res.data);
-        // 默认选择未标记锁定的集数；实际可用范围以官方授权和返回为准。
+        // 默认全选，网页未提供的集数自动尝试 App 片源。
         const allVids = new Set(res.data.episodes.filter((ep) => !ep.locked).map((ep) => ep.vid));
         setSelectedVids(allVids);
         setSuccessMsg(`解析成功！找到《${res.data.series_title}》共 ${res.data.total} 集`);
       } else {
         setErrorMsg(res?.error || '解析失败，请检查链接或网络');
       }
-  } catch (err) {
-    if (request === resolveRequest.current) setErrorMsg('解析过程出现错误: ' + err.message);
-  } finally {
-    if (pendingResolve.current?.request === request) pendingResolve.current = null;
-    if (request === resolveRequest.current) setLoading(false);
-  }
-};
-
-// 同系列各季切换：与手动解析共用同一套请求令牌，避免旧响应覆盖新季。
-const handleSeasonPick = async (season) => {
-  if (!season?.series_id) return;
-  const request = ++resolveRequest.current;
-  pendingResolve.current = null;
-  setRangeInput('');
-  setLoading(true);
-  setErrorMsg('');
-  setSuccessMsg('');
-  setSeriesData(null);
-  clearTextExport();
-  setSelectedVids(new Set());
-  try {
-    const res = await waitForRequest(window.electronAPI.searchResolve(season.series_id), { message: '分集加载超时，请重试本剧' });
-    if (request !== resolveRequest.current) return;
-    if (res?.success && res.data) {
-      setSeriesData(res.data);
-      // 默认选择未标记锁定的集数；实际可用范围以官方授权和返回为准。
-      const allVids = new Set(res.data.episodes.filter((ep) => !ep.locked).map((ep) => ep.vid));
-      setSelectedVids(allVids);
-      setSuccessMsg(`已切换到《${res.data.series_title}》共 ${res.data.total} 集，可直接播放或提交下载`);
-    } else {
-      setErrorMsg(res?.error || '切换季失败，请重试');
+    } catch (err) {
+      if (request === resolveRequest.current) setErrorMsg('解析过程出现错误: ' + err.message);
+    } finally {
+      if (pendingResolve.current?.request === request) pendingResolve.current = null;
+      if (request === resolveRequest.current) setLoading(false);
     }
-  } catch (err) {
-    if (request === resolveRequest.current) setErrorMsg('切换季出现错误: ' + err.message);
-  } finally {
-    if (request === resolveRequest.current) setLoading(false);
-  }
-};
+  };
 
   // 勾选/取消勾选单集
   const toggleVid = (vid) => {
@@ -264,14 +302,16 @@ const handleSeasonPick = async (season) => {
     } catch (error) { setErrorMsg(error.message); }
   };
 
-  const handlePlay = async () => {
-    if (!seriesData || !firstPlayable || playPending.current) return;
+  // 点集数直接播放该集；不传集数时从第一集可播集开始（立即播放按钮）。
+  const handlePlay = async (episode) => {
+    const target = episode || firstPlayable;
+    if (!seriesData || !target || target.locked || playPending.current) return;
     const request = resolveRequest.current;
     playPending.current = true;
     setOpeningPlayer(true);
     setErrorMsg('');
     try {
-      const res = await window.electronAPI.playSeries({ seriesId: seriesData.series_id, vidIndex: firstPlayable.vid_index });
+      const res = await window.electronAPI.playSeries({ seriesId: seriesData.series_id, vidIndex: target.vid_index });
       if (!res?.success && request === resolveRequest.current) setErrorMsg(res?.error || '打开播放器失败，请重试');
     } catch (error) {
       if (request === resolveRequest.current) setErrorMsg('打开播放器失败: ' + error.message);
@@ -341,51 +381,50 @@ const handleSeasonPick = async (season) => {
           <Film size={32} />
         </div>
         <div className="hero-text">
-          <h2>找到下一部好剧</h2>
-          <p>搜一个剧名，或粘贴分享链接。选择喜欢的集数，保存到本地慢慢看。</p>
+          <h2>{t("找到下一部好剧")}</h2>
+          <p>{t(mobile ? '搜到就能看，也可单独查看详情、选择下载。' : '搜一个剧名，或粘贴分享链接。选择喜欢的集数，保存到本地慢慢看。')}</p>
         </div>
       </div>
 
       {/* 方式切换 */}
-      <div className="mode-tabs" role="tablist" aria-label="搜索与下载方式" onKeyDown={handleModeKeyDown}>
+      <div className="mode-tabs">
         <button
-          id="hongguo-search-tab" type="button" role="tab" aria-selected={tab === 'search'} aria-controls="hongguo-search-panel" tabIndex={tab === 'search' ? 0 : -1}
           className={`mode-tab ${tab === 'search' ? 'active' : ''}`}
           onClick={() => switchTab('search')}
         >
           <Search size={16} />
-          <span>搜索剧集</span>
+          <span>{t("搜索剧集")}</span>
         </button>
         <button
-          id="hongguo-input-tab" type="button" role="tab" aria-selected={tab === 'input'} aria-controls="hongguo-input-panel" tabIndex={tab === 'input' ? 0 : -1}
           className={`mode-tab ${tab === 'input' ? 'active' : ''}`}
           onClick={() => switchTab('input')}
         >
           <Link2 size={16} />
-          <span>粘贴链接 / ID</span>
+          <span>{t("粘贴链接 / ID")}</span>
         </button>
       </div>
 
-      <div id="hongguo-search-panel" role="tabpanel" aria-labelledby="hongguo-search-tab" hidden={tab !== 'search'}>
+      <div hidden={tab !== 'search'}>
         <SearchPanel
           active={active && tab === 'search'}
           onSelectSeries={handleSeriesFromSearch}
+          onViewSeries={mobile ? data => handleSeriesFromSearch(data, true) : undefined}
           onSwitchToInput={() => switchTab('input')}
-          seedTerm={seedTerm}
         />
       </div>
-      {/* 解析输入卡片 */}
-      <div id="hongguo-input-panel" role="tabpanel" aria-labelledby="hongguo-input-tab" hidden={tab !== 'input'} className="hongguo-card">
+      {tab === 'input' && (
+        /* 解析输入卡片 */
+        <div className="hongguo-card">
           <div className="card-header-title">
             <Link2 size={18} />
-            <span>输入短剧链接或 ID</span>
+            <span>{t("输入短剧链接或 ID")}</span>
           </div>
           <div className="input-group">
             <input
               type="text"
               className="input-field"
-              aria-label="短剧分享链接或剧集 ID"
-              placeholder="粘贴短剧分享链接，或输入剧集 ID"
+              aria-label={t("短剧分享链接或剧集 ID")}
+              placeholder={t("粘贴短剧分享链接，或输入剧集 ID")}
               value={inputUrl}
               onChange={(e) => { resolveRequest.current++; pendingResolve.current = null; setLoading(false); setInputUrl(e.target.value); }}
               onKeyDown={(e) => isSubmitKey(e) && handleResolve()}
@@ -400,31 +439,32 @@ const handleSeasonPick = async (season) => {
                 setErrorMsg('');
                 setSuccessMsg('已粘贴，请确认链接后获取剧集');
               } catch (error) { setErrorMsg(error.message || '读取剪贴板失败，请手动粘贴'); }
-            }}>粘贴链接</button>
+            }}>{t("粘贴链接")}</button>
             <button className="btn btn-primary" onClick={handleResolve} disabled={loading}>
               {loading ? (
                 <>
                   <RefreshCw size={16} className="spin" />
-                  <span>解析中...</span>
+                  <span>{t("解析中...")}</span>
                 </>
               ) : (
                 <>
                   <Film size={16} />
-                  <span>获取剧集</span>
+                  <span>{t("获取剧集")}</span>
                 </>
               )}
             </button>
           </div>
 
-          {errorMsg && <div className="alert alert-error" role="alert">{errorMsg}</div>}
-          {successMsg && <div className="alert alert-success" role="status">{successMsg}</div>}
-      </div>
+          {errorMsg && <div className="alert alert-error" role="alert">{t(errorMsg)}</div>}
+          {successMsg && <div className="alert alert-success" role="status">{t(successMsg)}</div>}
+        </div>
+      )}
 
       {/* 搜索模式下的提示信息（解析卡片被替换了，这里单独显示） */}
       {tab === 'search' && (errorMsg || successMsg) && (
         <div className="hongguo-card" style={{ marginTop: 0 }}>
-          {errorMsg && <div className="alert alert-error" role="alert">{errorMsg}</div>}
-          {successMsg && <div className="alert alert-success" role="status">{successMsg}</div>}
+          {errorMsg && <div className="alert alert-error" role="alert">{t(errorMsg)}</div>}
+          {successMsg && <div className="alert alert-success" role="status">{t(successMsg)}</div>}
         </div>
       )}
 
@@ -434,39 +474,50 @@ const handleSeasonPick = async (season) => {
           {/* 短剧元信息 */}
           <div className="series-header">
             <div className="series-info">
-              {seriesData.cover && !coverError ? (
-                <img src={seriesData.cover} alt={seriesData.series_title} className="series-cover"
-                  onError={() => setCoverError(true)} />
-              ) : (
-                <div className="series-cover-placeholder">
-                  <Film size={28} />
-                </div>
-              )}
+              <CoverImage seriesId={seriesData.series_id} cover={seriesData.cover} alt={seriesData.series_title}
+                eager className="series-cover" emptyClassName="series-cover-placeholder"
+                placeholder={<Film size={28} />} />
               <div className="series-meta">
                 <h3 className="series-title">《{seriesData.series_title}》</h3>
                 <div className="series-tags">
                   <span className="badge">{mediaSourceLabel(seriesData.series_id, mediaSources)}</span>
-                  <span className="badge">共 {seriesData.total} 集</span>
-                  <span className="badge badge-secondary">已选 {selectedVids.size} 集</span>
+                  <span className="badge">{t("共 ")}{t(seriesData.total)}{t(" 集")}</span>
+                  <span className="badge badge-secondary">{t("已选 ")}{t(selectedVids.size)}{t(" 集")}</span>
                 </div>
-                {typeof seriesData.description === 'string' && seriesData.description.trim() && <p className="series-description">{seriesData.description}</p>}
+                <div className="series-description">
+                  <h4>{t("剧情简介")}</h4>
+                  {description ? <>
+                    <p id="series-description-text">{introExpanded || description.length <= 120 ? description : `${description.slice(0, 120).trimEnd()}…`}</p>
+                    {description.length > 120 && <button type="button" className="btn-chip" aria-expanded={introExpanded}
+                      aria-controls="series-description-text" onClick={() => setIntroExpanded(value => !value)}>
+                      {t(introExpanded ? '收起简介' : '展开简介')}
+                    </button>}
+                  </> : <p role="status">{t(publicIntro?.seriesId === seriesData.series_id && publicIntro.loading ? '简介加载中…'
+                    : publicIntro?.seriesId === seriesData.series_id && publicIntro.failed ? '简介暂未获取，请稍后重新打开剧集。' : '当前来源暂无剧情简介')}</p>}
+                </div>
               </div>
             </div>
 
             <div className="batch-action-bar">
               <div className="batch-action-row">
-                <button className="btn btn-outline" onClick={handlePlay}
+                <button className="btn btn-outline" onClick={() => handlePlay()}
                   disabled={openingPlayer || !firstPlayable}
-                  title={firstPlayable ? '在我的剧库播放，未下载的分集会在线播放' : '当前剧集没有可播放的分集'}>
+                  title={t(firstPlayable ? '在我的剧库播放，未下载的分集会在线播放' : '当前剧集没有可播放的分集')}>
                   {openingPlayer ? <RefreshCw size={16} className="spin" /> : <Play size={16} />}
-                  <span>{openingPlayer ? '正在打开…' : '立即播放'}</span>
+                  <span>{t(openingPlayer ? '正在打开…' : '立即播放')}</span>
+                </button>
+                <button type="button" className={`btn btn-outline detail-favorite ${isFavorite ? 'is-favorite' : ''}`}
+                  aria-pressed={isFavorite} onClick={toggleFavorite}
+                  title={t(isFavorite ? '已收藏到本机，再点取消' : '收藏到本机')}>
+                  <Heart size={16} />
+                  <span>{t(isFavorite ? '已收藏' : '收藏')}</span>
                 </button>
                 <label className="batch-quality-control">
-                  <span>下载清晰度</span>
+                  <span>{t("下载清晰度")}</span>
                   <select className="input-field" value={downloadQuality}
                     aria-describedby="batch-quality-hint" disabled={qualityLoading || submitting}
                     onChange={(event) => setDownloadQuality(event.target.value)}>
-                    <option value="auto">自动（兼容优先）</option>
+                    <option value="auto">{t("自动（兼容优先）")}</option>
                     <option value="1080p">1080P</option>
                     <option value="720p">720P</option>
                   </select>
@@ -477,67 +528,65 @@ const handleSeasonPick = async (season) => {
                   disabled={qualityLoading || submitting || selectedVids.size === 0}
                 >
                   <Download size={16} />
-                  <span>下载选中集数 ({selectedVids.size}/{seriesData.total})</span>
+                  <span>{t("下载选中集数 (")}{t(selectedVids.size)}/{t(seriesData.total)})</span>
                 </button>
                 {onNavigate && (
                   <button className="btn btn-outline" onClick={() => onNavigate('manager')}>
                     <Folder size={16} />
-                    <span>查看下载管理</span>
+                    <span>{t("查看下载管理")}</span>
                   </button>
                 )}
               </div>
               {isHongguoSource && (
-                <div className="batch-export-controls" role="group" aria-label="随下载导出的文字数据">
-                  <span className="batch-export-title">随下载导出</span>
+                <div className="batch-export-controls" role="group" aria-label={t("随下载导出的文字数据")}>
+                  <span className="batch-export-title">{t("随下载导出")}</span>
                   {[['danmaku', '弹幕'], ['comments', '评论'], ['reviews', '剧评']].map(([key, label]) => (
                     <label key={key} className="batch-export-check">
-                      <input type="checkbox" aria-label={label} checked={exportKinds[key]}
+                      <input type="checkbox" aria-label={t(label)} checked={exportKinds[key]}
                         disabled={qualityLoading || submitting}
                         onChange={(event) => setExportKinds(prev => ({ ...prev, [key]: event.target.checked }))} />
-                      <span>{label}</span>
+                      <span>{t(label)}</span>
                     </label>
                   ))}
-                  {exportNote && <span className="batch-export-note" role="status">{exportNote}</span>}
-                  {exportSettingsNote && <span className="batch-export-note" role="alert">{exportSettingsNote}</span>}
+                  {exportNote && <span className="batch-export-note" role="status">{t(exportNote)}</span>}
+                  {exportSettingsNote && <span className="batch-export-note" role="alert">{t(exportSettingsNote)}</span>}
                 </div>
               )}
             </div>
           </div>
 
-          <SeasonSwitcher seriesId={seriesData.series_id} onPick={handleSeasonPick} />
-
-          <p className="settings-hint batch-quality-hint" id="batch-quality-hint">新建下载任务生效；红果片源所选清晰度不可用或下载失败时，自动尝试更低清晰度，并在下载管理中提示。已有文件不自动删除或覆盖。</p>
+          <p className="settings-hint batch-quality-hint" id="batch-quality-hint">{t("新建下载任务生效；红果片源所选清晰度不可用或下载失败时，自动尝试更低清晰度，并在下载管理中提示。已有文件不自动删除或覆盖。")}</p>
 
           {seriesData.web_accessible_episodes != null && seriesData.web_accessible_episodes < seriesData.total && (
-            <p className="settings-hint">官网标记前 {seriesData.web_accessible_episodes} 集可访问。完整目录不等于全部可播放；后续集数以官方接口实际授权和返回为准。</p>
+            <p className="settings-hint">{t("网页源提供前 ")}{t(seriesData.web_accessible_episodes)}{t(" 集，后续集数自动尝试 App 片源。")}</p>
           )}
 
-          {seriesData.episodes.some((ep) => ep.locked) && <p className="settings-hint">锁定集需在来源平台解锁，本应用不提供解锁；全选和范围选择会自动跳过。</p>}
+          {seriesData.episodes.some((ep) => ep.locked) && <p className="settings-hint">{t("锁定集需在来源平台解锁，本应用不提供解锁；全选和范围选择会自动跳过。")}</p>}
 
           {/* 筛选与操作栏 */}
           <div className="controls-row">
             <div className="select-buttons">
-              <button className="btn-chip" onClick={handleSelectAll}>全选</button>
-              <button className="btn-chip" onClick={handleInvertSelect}>反选</button>
-              <button className="btn-chip" onClick={handleDeselectAll}>取消全选</button>
+              <button className="btn-chip" onClick={handleSelectAll}>{t("全选")}</button>
+              <button className="btn-chip" onClick={handleInvertSelect}>{t("反选")}</button>
+              <button className="btn-chip" onClick={handleDeselectAll}>{t("取消全选")}</button>
               <span className="divider"></span>
-              <button className="btn-chip" onClick={() => handleQuickSelect('first10')}>前 10 集</button>
-              <button className="btn-chip" onClick={() => handleQuickSelect('first30')}>前 30 集</button>
-              <button className="btn-chip" onClick={() => handleQuickSelect('last30')}>后 30 集</button>
+              <button className="btn-chip" onClick={() => handleQuickSelect('first10')}>{t("前 10 集")}</button>
+              <button className="btn-chip" onClick={() => handleQuickSelect('first30')}>{t("前 30 集")}</button>
+              <button className="btn-chip" onClick={() => handleQuickSelect('last30')}>{t("后 30 集")}</button>
             </div>
 
             <div className="range-filter">
-              <span className="range-label">范围筛选:</span>
+              <span className="range-label">{t("范围筛选:")}</span>
               <input
                 type="text"
                 className="range-input"
-                aria-label="选择集数范围"
-                placeholder="如 1-30 或 1,5,10"
+                aria-label={t("选择集数范围")}
+                placeholder={t("如 1-30 或 1,5,10")}
                 value={rangeInput}
                 onChange={(e) => setRangeInput(e.target.value)}
                 onKeyDown={(e) => isSubmitKey(e) && handleApplyRange()}
               />
-              <button className="btn-chip btn-chip-primary" onClick={handleApplyRange}>应用</button>
+              <button className="btn-chip btn-chip-primary" onClick={handleApplyRange}>{t("应用")}</button>
             </div>
           </div>
 
@@ -549,18 +598,26 @@ const handleSeasonPick = async (season) => {
                 <button
                   type="button"
                   disabled={ep.locked === true}
-                  title={ep.locked ? '需在来源平台解锁' : undefined}
-                  aria-pressed={isChecked}
+                  title={ep.locked ? t('需在来源平台解锁') : t('点击播放第 {0} 集', [String(ep.vid_index).padStart(2, '0')])}
+                  aria-label={ep.locked ? t('第 {0} 集（已锁定）', [String(ep.vid_index).padStart(2, '0')]) : t('播放第 {0} 集', [String(ep.vid_index).padStart(2, '0')])}
                   key={ep.vid}
                   className={`episode-card ${isChecked ? 'selected' : ''}`}
-                  onClick={() => toggleVid(ep.vid)}
+                  onClick={() => handlePlay(ep)}
                 >
-                  <div className="checkbox-icon">
+                  <span
+                    role="checkbox"
+                    aria-checked={isChecked}
+                    aria-label={t('选择第 {0} 集下载', [String(ep.vid_index).padStart(2, '0')])}
+                    tabIndex={ep.locked === true ? -1 : 0}
+                    className="checkbox-icon"
+                    onClick={(event) => { event?.stopPropagation(); toggleVid(ep.vid); }}
+                    onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); toggleVid(ep.vid); } }}
+                  >
                     {isChecked ? <CheckSquare size={18} className="icon-checked" /> : <Square size={18} className="icon-unchecked" />}
-                  </div>
+                  </span>
                   <div className="episode-info">
-                    <span className="episode-num">第 {String(ep.vid_index).padStart(2, '0')} 集</span>
-                    {ep.locked ? <span className="episode-title">锁定 · 需在来源解锁</span> : ep.title && <span className="episode-title">{ep.title}</span>}
+                    <span className="episode-num">{t("第 {0} 集", [String(ep.vid_index).padStart(2, '0')])}</span>
+                    {t(ep.locked ? <span className="episode-title">{t("锁定 · 需在来源解锁")}</span> : ep.title && <span className="episode-title">{ep.title}</span>)}
                   </div>
                 </button>
               );

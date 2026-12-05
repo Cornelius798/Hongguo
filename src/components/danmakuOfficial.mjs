@@ -2,7 +2,7 @@
 // https://github.com/dawei233/hongguo-drama
 // 时间轴投放与评论队列分开；两种来源共用视觉设置、轨道布局和窗口重排。
 
-import { commentIsBlocked, danmakuLayout, retireDanmaku, takeDanmakuReplay } from './danmakuModel.mjs';
+import { commentIsBlocked, danmakuLayout, retireDanmaku, takeDanmakuReplay, groupDanmaku, danmakuText, measureDanmakuWidth } from './danmakuModel.mjs';
 
 export const DANMAKU_SOURCES = Object.freeze(['official', 'comments']);
 
@@ -97,15 +97,17 @@ export function appendOfficialPage(feed, data) {
     throw new Error('Invalid official danmaku page');
   }
   const incoming = Array.isArray(data.items) ? data.items : [];
-  const seen = new Set(feed.danmaku.map(item => `${item.time.toFixed(3)}|${item.text}`));
+  // 去重键优先用上游稳定 ID（comment_id），没有才回落（时间, 文本）。
+  const seen = new Set(feed.danmaku.map(item => item.id ? `id:${item.id}` : `${item.time.toFixed(3)}|${item.text}`));
   for (const item of incoming) {
     if (!item || typeof item.text !== 'string' || !Number.isFinite(item.time)) continue;
-    const key = `${item.time.toFixed(3)}|${item.text}`;
+    const key = item.id ? `id:${item.id}` : `${item.time.toFixed(3)}|${item.text}`;
     if (seen.has(key)) continue;
     seen.add(key);
     feed.danmaku.push(item);
   }
   feed.danmaku.sort((a, b) => a.time - b.time);
+  feed.groupedDanmaku = groupDanmaku(feed.danmaku);
   feed.loaded = true;
   feed.truncated = data.truncated === true;
   feed.partial = data.partial === true;
@@ -177,7 +179,7 @@ export function advanceTimedDanmaku(state, danmaku, currentTime, elapsed, option
     const timed = entry && entry.time <= currentTime;
     const stale = timed && currentTime - entry.time > staleAfter;
     const blocked = timed && commentIsBlocked(entry.text, settings);
-    const visible = timed && state.items.some(item => item.entry === entry);
+    const visible = timed && state.items.some(item => item.entry === entry || entry.count && item.content === entry.text && item.entry?.time === entry.time);
     if (blocked || stale || visible) {
       state.cursor++;
       continue;
@@ -194,11 +196,13 @@ export function advanceTimedDanmaku(state, danmaku, currentTime, elapsed, option
       const pending = lowerBoundTime(list, currentTime + 2) - state.cursor;
       entry = takeDanmakuReplay(state, options, Math.max(0, pending), currentTime)?.entry;
       if (!entry) break;
+      entry = list.find(item => item.time === entry.time && item.text === entry.text) || entry;
     }
 
-    const chars = Array.from(entry.text);
-    const text = chars.length > 80 ? `${chars.slice(0, 79).join('')}…` : entry.text;
-    const textWidth = (Array.from(text).length + 1) * settings.fontSize;
+    const text = danmakuText(entry.text, entry.count);
+    // 真实宽度（离屏 canvas 实测；Node 测试环境回落字符数估算）：估小了同道
+    // 追尾，估大了浪费轨道丢弹幕。danmaku.dom.js / smovie / hongguoTV 都实测。
+    const textWidth = measureDanmakuWidth(text, settings.fontSize);
     state.items.push({
       id: state.nextId++,
       text,

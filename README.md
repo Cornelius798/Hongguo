@@ -1,85 +1,86 @@
-# Hongguo
+# duanju-zero
 
-Hongguo 是一款 Windows 桌面短剧播放器：看红果短剧，支持搜索、选集播放、弹幕、
-下载与断点续传。Electron + React + Vite 薄壳，核心服务 Action + JSON 驱动。
+Windows 桌面短剧播放器，便携自包含。下载即用，不用安装；删文件夹即干净，不往系统里写东西。
 
-当前版本：1.0.0（发版名与 tag 从 v1.0.0 起）。包名 `hongguo-downloader` 不可改——
-用户数据目录与之绑定。
+> 当前版本 3.0.0。
 
-## 功能
+## 是什么
 
-1.0.0 已就绪的能力（`npm test` 622 用例全绿，`check-player-*.cjs` 19/19 全绿）：
+duanju-zero 是一个 Windows 桌面短剧播放器：发现、追剧、播放、下载、弹幕一体，全部在本地完成。
+打开即看，不用登录，不用注册；你的剧库、历史、收藏都只存在你自己的电脑上。
+扫码登录是可选的——登录后可用官方云端书架与官方历史记录，不登录也能正常看。
 
-- **封面**：多源降级、严格匹配（标题 + 季 + 集全相等才用）、磁盘 / 内存双层缓存、
-  URL 归一化、详情页打开即整部预解析、失败率埋点
-- **取流**：`video_model/v1/` 主通道 + guoapp 回退链（openhongguo / sdk / app /
-  djapi / web）、签名双轨（本地优先、3 败切远程、2 次本地探测成功切回）、
-  每次签名换新随机设备身份、目录接口兜底
-- **内容**：搜索、榜单、详情/多季/跨季、历史、收藏（剧库即收藏）、续播
-- **弹幕**：官方弹幕源、渲染规则（固定速度/轨道/密度）、发弹幕（需登录）
-- **下载**：任务系统、复合区间选集、命名模板、NAS 落盘、断点续传（含崩溃后
-  孤儿恢复）
-- **播放**：流式解密代理（逐样本解密、Range、不落盘、支持 seek）、默认最高画质、
-  画质梯降档（1080p→720p→auto）、HEVC 转码回落、无缝切下一集（预取后续 2 集）、
-  自动找下一季、倍速、切集保上一帧
-- **壳层**：老板键、430×760 隐身小窗、托盘（含“最近看过”）、单实例、窗口记忆
-- **可观测**：诊断日志、路由健康熔断、本机自检（`observability.selfCheck`）
+## 界面
 
-核心服务 `src/core/service.js`：Action + JSON 驱动，38 个动作、37 个真实动作、
-1 个占位动作（`search.suggest`，联想端点待实测后开通，返回明确的 `NOT_WIRED`）。
-扫码登录本体（`account.login` 返回 `ACCOUNT_LOGIN_NOT_WIRED`）与真机真网验证
-待后续 phase。能力对齐清单与剩余项见 `docs/parity-checklist.md`
-（✅34 / 🟡22 / ⏳6），3.0.2 残留 bug 清单见 `docs/residual-bugs-3.0.2.md`。
+- **顶部导航 + 全幅内容**：没有左侧边栏，导航在顶部，内容区全宽；搜索框在导航中央，下拉即时结果。
+- **流媒体式发现页**：全幅轮播大图（9 秒轮换）+ 继续观看货架 + 横向海报行 + 排行榜，首屏就是想看的剧。
+- **详情浮层**：点开一部剧是全屏浮层，海报、简介、选集、换季都在一页里，Esc 或点遮罩关闭，不用来回切页。
+- **影院播放页**：视频铺满整个窗口，控制条悬停才出现；右侧可收起的选集栏（分组选集 + 换季），弹幕与选集在同一个 rail 里切换。
+- **9:16 竖屏刷剧**：滚轮或方向键切集，边刷边预加载，看完自动连播；竖屏视频窗口自动收窄，不留黑边；小窗置顶可随时开。
+- **深色 + 大圆角**：深色默认，iOS/macOS 式大圆角；字体 Windows 优先，拉丁字母与中文各自用最合适的字体渲染。
 
-## 安装
+## 播放
 
-需要 Node.js ≥ 22.12。
+- **多路取源**：openhongguo → SDK → App → djapi → 网站，一路不通自动换下一路；出问题的线路会自动跳过一阵子再试，不用手动换源。
+- **流式解密播放**：边下边解边播，不用等整集下完；拖动 Seek 即时响应；链接过期会自动重取，不用手动刷新。
+- **编解码自适应**：自动探测本机解码能力，没有 HEVC 就只选 H.264，不再黑屏；只有 HEVC 片源时会明确提示，而不是黑屏。
+- **无缝连播**：规划中。
+- **弹幕**：官方时间轴弹幕，行数、速度、不透明度（95 / 75 / 50 三档）可调，高赞优先；弹幕断了只丢弹幕，不影响播放。
+- **续播与追剧**：断点续播、自动连播、季末自动找下一季、追更提醒。
+- **诊断日志**：取源出问题时，本地记一份诊断日志（设置里可开关、查看），出问题不用猜。
 
-```sh
-git clone https://github.com/Cornelius798/Hongguo.git
-cd Hongguo
-npm install
-```
+## 下载
 
-## 用法
+- 批量下载、按集下载、断点续传、失败集单独重试。
+- 清晰度自选；整剧可合并导出为单个视频文件。
+- 每集独立的任务状态（排队 / 下载中 / 完成 / 失败 / 已校验），进度、暂停、重试、取消一目了然；应用重启后中断的任务自动续跑。
 
-```sh
-npm run dev    # 开发模式：Vite 开发服务 + Electron
-npm start      # 运行已构建的 React 产物
-npm test       # 单元测试基线
-```
+## 便携与隐私
 
-界面：yuchen 渲染层 + 适配器（直角、琥珀 `#f2a93b`、带字左侧边栏、深色默认），
-播放器为 duanju-zero 3.0.2 的 Player 底子（耗尽标记 bug 已修）。协议 profile
-接线（随包基线 + Ed25519 强制验签，远端覆盖默认关闭）、IPC 单通道 `core:call`
-（白名单 + 脱敏）、主进程全局异常处理。
+- **便携**：单个文件夹即全部，解压就能用；删掉文件夹就是卸载干净，不往 C 盘散写文件，不写注册表。
+- **没有远程控制点**：不拉取任何远程配置，不接受任何人远程改你的设置；协议配置随包内置基线并经签名校验，验签不过就不用。
+- **隐私**：不登录、不上传你的观看记录；所有数据只存本地。诊断日志不记 Cookie 值、签名与响应正文。
 
-## 构建
+## 使用
 
-```sh
-npm run build:portable   # Windows portable（x64），产物在 dist/
-```
+1. 在 Releases 里下载 `duanju-zero-3.0.0-portable.exe`。
+2. 双击运行。首次运行会在 exe 所在目录生成数据文件夹。
+3. 搜索想看的剧，点一集就播。
 
-发版格式（用户 2026-12-05 21:54 定，至少 1.0 先这样）：只发便携版 exe
-（`Hongguo-<版本>-win-x64-portable.exe`），不做安装器、不做多平台。
-理由：便携是硬性要求（不往 C 盘散文件、删文件夹即干净），安装器跟这条冲突；
-用的人都是 Windows，macOS/Linux 没人用；自动更新已取消，安装器的好处用不上。
-构建配置里只有 `portable` 一个目标，无 nsis、无 mac/linux 目标。
-以后真有人要安装器再单独加当可选项，不替换便携版——现在不做。
+系统要求：Windows 10 / 11，64 位。
 
-产物为免安装的 portable 可执行文件，删文件夹即干净，不往系统盘散乱写文件。
+## 致谢 / Acknowledgments
+
+duanju-zero 站在不少开源项目的工作之上，感谢每一位作者。括号里一句话说明借了什么；
+完整记录（含链接、借用方式、许可证、约束）见仓库根目录的 [ATTRIBUTIONS.md](ATTRIBUTIONS.md)。
+
+- jackotom/hongguo-drama（fork 的起点，播放器的骨架）
+- beilunyang/openhongguo（首个取源环，匿名 SDK）
+- zfdang/hongguo-open-player（流式解密与诊断日志的设计思路）
+- ZainCheung/smovie（路由熔断、编解码自适应、协议配置格式与封面磁盘缓存的思路）
+- woshishiq1/drpys（纯 JS 签名与 Spade-A 的源头）
+- zhangbaio/hongguo（Spade-A 离线解包的验证真值）
+- N3urda/hongguoTV（Kotlin 签名与边播边解密的对照实现）
+- yangbin1322/hongguo-player（9:16 竖屏沉浸式刷剧的交互范式）
+- kiroswu/hongguo-shortdramabox（顶部导航 + 全幅内容的 UI 拓扑与封面降级链）
+- margbug01/MyDouyin（播放页右侧选集/弹幕抽屉）
+- zhaokangbo/hongguo-rust（榜单、刷剧流与弹幕透明度三档）
+- Minireel/HGhub（竖屏刷剧手势状态机参数）
+- yuchen0x1/hongguo-pc（命令面板、老板键与设置搜索）
+- songdx1019-star/hongguo-desktop-player（小窗与隐身模式的交互思路）
+- liangzai-kk/hongguo-short-drama-desktop（主题与选集细节的交互思路）
+- frostming/dsh-hongguo（滚轮调音量与胶囊提示）
+- sunnysky123/hongguo-web（下载进度卡片的交互思路）
+- tsukiyo-zero/hongguoTV（TV 遥控键位语义与跨季连播提示）
+- OOIUa/hongguo-android（三套主题与横屏全屏的交互思路）
+- skydeadpeng/hongguo-android-cast（控制条紧凑化的数值）
+- parallelpan/hongguo-downloader（下载任务系统的架构思想）
+- zhenyong97/hongguo-downloader（下载管理任务列表的思路）
+- dawei233/hongguo-drama（时间轴弹幕的实现）
+- wxyzh/ffmpeg-bvc2（ByteVC2 解码补丁的思路，已评估、暂未采用）
+- librempeg/librempeg（ByteVC2 解码的上游正本）
 
 ## 许可证
 
-GPL-3.0（见 [LICENSE](LICENSE)）。无远端控制点：协议 profile
-（`profile_default.json`）只含协议数据，不含开关与指令。
-
-## 致谢
-
-- 引擎源自 duanju-zero（GPL-3.0 自有模块），经验证后融合进本项目。
-- 界面壳源自 yuchen0x1/hongguo-pc（GPL-3.0）：渲染层与 preload 契约经适配器接线，播放器仍用 duanju-zero 3.0.2 的底子。
-- 弹幕签名改编自 dawei233/hongguo-drama（GPL-3.0）。
-- 签名服务一环使用 openhongguo（Apache-2.0）。
-- 播放 v5 测试向量来自 N3urda/hongguoTV（GPL-3.0）。
-- 取流与封面思路参考了调研报告中列出的各开源项目，完整清单见
-  `docs/parity-checklist.md`。
+本项目遵循 GPL-3.0。第三方组件的许可证与源码提供义务见仓库根目录的
+`THIRD-PARTY-NOTICES.md`；借鉴档案见 `ATTRIBUTIONS.md`。

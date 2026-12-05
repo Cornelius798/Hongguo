@@ -14,7 +14,7 @@
 .story-tickets.is-shaking .story-tickets-sticks { animation: ticket-lift 620ms ease-out; }
 @keyframes ticket-shake { 0%, 100% { transform: rotate(0); } 18%, 54% { transform: rotate(-10deg); } 36%, 72% { transform: rotate(9deg); } 88% { transform: rotate(-3deg); } }
 @keyframes ticket-lift { 0%, 100% { transform: translateY(0); } 35%, 65% { transform: translateY(-9px); } }
-.random-drama-opening h3 { margin: 16px 0 5px; font-size: 22px; letter-spacing: 0; }
+.random-drama-opening h3 { margin: 16px 0 5px; font-size: 22px; letter-spacing: -.02em; }
 .random-drama-opening p { color: var(--text-secondary); line-height: 1.8; }
 .random-drama-result { display: flex; align-items: center; gap: 24px; min-width: 0; flex: 1; max-width: 610px; }
 .random-drama-result .drama-poster { width: clamp(120px, 14vw, 170px); }
@@ -31,63 +31,3 @@
 @media (max-width: 820px) { .random-drama-stage.has-result { flex-direction: column; } .has-result .random-drama-ritual { display: none; } .random-drama-result { width: 100%; max-width: 540px; } .random-drama-result .drama-poster { width: 140px; } }
 @media (max-width: 520px) { .random-drama-stage { padding: 20px 16px; } .random-drama-result { align-items: flex-start; gap: 14px; } .random-drama-result .drama-poster { width: 105px; } .random-drama-actions { gap: 8px; margin-top: 14px; } .random-drama-toolbar { align-items: flex-start; } }
 @media (prefers-reduced-motion: reduce) { .story-tickets.is-shaking, .story-tickets.is-shaking .story-tickets-sticks { animation: none; } }
-
-/* RED CINEMA: keep the random picker tactile but visually quiet. */
-.random-drama-toolbar { padding: 16px 0; }
-.random-drama-toolbar > p { font-size: var(--fs-sm); }
-.random-drama-stage {
-  min-height: 320px;
-  gap: 26px;
-  padding: 22px;
-  border: 1px solid var(--border-default);
-  border-radius: 0;
-  background: var(--bg-subtle);
-  box-shadow: var(--shadow-card);
-}
-:root[data-theme="dark"] .random-drama-stage {
-  background: var(--bg-card);
-  border-color: var(--border-muted);
-}
-.story-ticket-button { border-radius: 0; }
-.story-tickets { width: 168px; height: 190px; }
-.random-drama-opening h3 {
-  margin-top: 12px;
-  font-size: var(--fs-lg);
-  letter-spacing: 0;
-}
-.random-drama-result {
-  gap: 22px;
-  max-width: 720px;
-}
-.random-drama-result .drama-poster {
-  width: 164px;
-  border-radius: 0;
-  box-shadow: var(--shadow-md);
-}
-.random-drama-result-copy h3 {
-  font-size: var(--fs-xl);
-  line-height: 1.35;
-  letter-spacing: 0;
-}
-.random-drama-actions { margin-top: 16px; }
-.random-drama-status { min-height: 32px; margin-top: 14px; }
-.random-drama-note {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-color: var(--border-default);
-  text-align: left;
-}
-
-@media (max-width: 820px) {
-  .random-drama-stage.has-result { gap: 16px; padding: 18px; }
-  .random-drama-result { max-width: 600px; }
-}
-@media (max-width: 520px) {
-  .random-drama-stage { min-height: 260px; padding: 16px 12px; }
-  .random-drama-result { gap: 12px; }
-  .random-drama-result .drama-poster { width: 104px; }
-  .random-drama-note { text-align: center; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .story-tickets.is-shaking, .story-tickets.is-shaking .story-tickets-sticks { animation: none; }
-}

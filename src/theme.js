@@ -25,6 +25,7 @@ export function setPosterSize(size) {
 export function getThemePreference() {
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY);
+    // No stored choice yet: dark is the shell default (duanjuzhijia-style).
     return PREFERENCES.includes(stored) ? stored : 'dark';
   } catch {
     return 'dark';
@@ -32,19 +33,8 @@ export function getThemePreference() {
 }
 
 function applyTheme(preference) {
-  const dark = isDarkPreference(preference);
+  const dark = preference === 'dark' || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-}
-
-/** 与 applyTheme 同一判定，供启动画面等需要在主 UI 挂载前落主题的地方复用。 */
-export function isDarkPreference(preference) {
-  return preference === 'dark'
-    || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-}
-
-/** 把当前已保存的偏好写入 <html data-theme>，不注册任何监听器。 */
-export function applyStoredTheme() {
-  applyTheme(getThemePreference());
 }
 
 export function setThemePreference(preference) {

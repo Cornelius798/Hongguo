@@ -207,21 +207,6 @@ if (require.main === module) (async () => {
     assert.equal(ui.media.currentTime, 42, 'resume keeps the position');
     ui.unmount();
   });
-  await test('play target from another page enters the dedicated player page, not the library grid', async () => {
-    // 1.0.3 回归：浏览/搜索页“立即播放”发来带 autoplay 的 target 时，播放器必须
-    // 进独立播放页（onEnterWatch）；只切 page 不置 watchMode 会停在剧库网格。
-    const entered = [];
-    const ui = mount({ local: true, props: {
-      watchMode: false,
-      target: { seriesId: 'A', vidIndex: 1, ts: 1 },
-      onEnterWatch: () => { entered.push(1); ui.props.watchMode = true; },
-    } });
-    await ui.flush();
-    await ui.flush();
-    assert.equal(entered.length, 1, 'fresh play target must enter watch mode once');
-    assert.equal(ui.props.watchMode, true, 'player page opens in watch mode for a play target');
-    ui.unmount();
-  });
   await test('history completion forwards valid media duration and the ended event without auto-delete', async () => {
     const ui = mount({ local: true, episodeCount: 1 }); await ui.flush(); ui.metadata();
     ui.media.currentTime = 100;

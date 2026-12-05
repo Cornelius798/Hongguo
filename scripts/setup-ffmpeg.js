@@ -1,23 +1,22 @@
-// setup-ffmpeg.js —— 打包前置：下载并放置内置 ffmpeg（Phase 5，
-// 按 hg-drama 同名脚本改编：同一 GyanD 7.1 essentials 地址与 SHA-256，
-// 同一落点 build/ffmpeg/，打包时由 electron-builder extraResources 打进便携包。
-//
-// 为什么需要：本机无法解码 HEVC 时的兼容转码（src/adapter/transcode.js）
-// 依赖 ffmpeg；它体积较大（约 80MB 解压后），不纳入版本管理。
-// clone 仓库后执行一次本脚本，即可把 ffmpeg.exe / ffprobe.exe 放到
-// build/ffmpeg/，之后 `npm run build:portable` 会打进安装包。
-// 沙盒里下载不到 GitHub release 时脚本会如实报错；转码代码仍在，
-// 运行时缺 ffmpeg 会返回明确的 LOCAL_MEDIA_TOOL_ERROR，不假装能转。
-//
-// 用法：node scripts/setup-ffmpeg.js
-// 自定义地址：FFMPEG_ZIP_URL + FFMPEG_ZIP_SHA256（64 位十六进制）。
-'use strict';
-
-const fs = require('node:fs');
-const path = require('node:path');
-const https = require('node:https');
-const crypto = require('node:crypto');
-const { execFileSync } = require('node:child_process');
+/**
+ * setup-ffmpeg.js —— 打包前置：下载并放置内置 ffmpeg
+ *
+ * 为什么需要：
+ *   一键合并功能依赖 ffmpeg，但它体积较大（约 167MB），不纳入版本管理。
+ *   clone 仓库后执行一次本脚本，即可把 ffmpeg.exe / ffprobe.exe 放到
+ *   build/ffmpeg/，之后 `npm run build` 会通过 extraResources 打进安装包。
+ *
+ * 若下载失败，也可以自行从 https://www.gyan.dev/ffmpeg/builds/ 下载
+ * essentials 版，把 bin 目录里的 ffmpeg.exe 与 ffprobe.exe 复制到
+ * build/ffmpeg/ 即可。
+ *
+ * 用法：node scripts/setup-ffmpeg.js
+ */
+const fs = require('fs');
+const path = require('path');
+const https = require('https');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const DEST = path.join(ROOT, 'build', 'ffmpeg');
@@ -78,53 +77,68 @@ function download(url, dest, redirects = 0) {
   });
 }
 
-function unzip(zip, dest) {
-  fs.rmSync(TMP, { recursive: true, force: true });
-  fs.mkdirSync(TMP, { recursive: true });
-  try {
-    execFileSync('powershell', ['-NoProfile', '-Command',
-      `Expand-Archive -LiteralPath '${zip}' -DestinationPath '${TMP}' -Force`],
-    { stdio: 'ignore' });
-  } catch (_) {
-    // 非 Windows：优先 unzip，缺失时用 python zipfile。
-    try {
-      execFileSync('unzip', ['-q', '-o', zip, '-d', TMP], { stdio: 'ignore' });
-    } catch (_) {
-      execFileSync('python3', ['-c',
-        `import zipfile; zipfile.ZipFile(${JSON.stringify(zip)}).extractall(${JSON.stringify(TMP)})`],
-      { stdio: 'ignore' });
-    }
-  }
-  const inner = fs.readdirSync(TMP).find((name) => fs.statSync(path.join(TMP, name)).isDirectory());
-  if (!inner) throw new Error('解压后未找到内层目录');
-  const bin = path.join(TMP, inner, 'bin');
-  for (const name of ['ffmpeg.exe', 'ffprobe.exe']) {
-    const src = path.join(bin, name);
-    if (!fs.existsSync(src)) throw new Error(`解压后未找到 ${name}`);
-    fs.copyFileSync(src, path.join(dest, name));
-  }
-  fs.rmSync(TMP, { recursive: true, force: true });
-}
-
 (async () => {
-  if (exists(path.join(DEST, 'ffmpeg.exe')) && exists(path.join(DEST, 'ffprobe.exe'))) {
-    console.log('build/ffmpeg/ 已有 ffmpeg.exe 与 ffprobe.exe，跳过下载。');
+  const ffmpegExe = path.join(DEST, 'ffmpeg.exe');
+  const ffprobeExe = path.join(DEST, 'ffprobe.exe');
+
+  // 许可证文本随源码入库，这里只做一次存在性校验（合规需要）
+  const requiredLicenses = ['COPYING.GPLv3', 'COPYING.GPLv2', 'COPYING.LGPLv2.1', 'LICENSE.md', 'FFMPEG-NOTICE.txt'];
+  const missing = requiredLicenses.filter((f) => !fs.existsSync(path.join(DEST, f)));
+  if (missing.length) {
+    console.warn('警告：build/ffmpeg/ 缺少以下许可文件，分发前请补回：');
+    missing.forEach((f) => console.warn('  - ' + f));
+  }
+
+  if (exists(ffmpegExe) && exists(ffprobeExe)) {
+    console.log('ffmpeg 已就绪：' + DEST);
     return;
   }
+
   fs.mkdirSync(DEST, { recursive: true });
-  console.log(`下载 ${URL}`);
+  fs.mkdirSync(path.dirname(ZIP), { recursive: true });
+
+  console.log('正在下载 ffmpeg essentials（约 88MB）…');
   await download(URL, ZIP);
-  const actual = sha256File(ZIP);
-  const expected = expectedSha256(URL);
-  if (actual !== expected) {
+  const digest = sha256File(ZIP);
+  if (digest !== expectedSha256(URL)) {
     fs.rmSync(ZIP, { force: true });
-    throw new Error(`SHA-256 不匹配：期望 ${expected}，实际 ${actual}`);
+    throw new Error('ffmpeg 压缩包 SHA-256 不匹配，已删除下载文件');
   }
-  console.log('SHA-256 校验通过，解压中…');
-  unzip(ZIP, DEST);
+  console.log('下载完成并校验通过：' + (fs.statSync(ZIP).size / 1048576).toFixed(1) + 'MB');
+
+  console.log('正在解压…');
+  fs.rmSync(TMP, { recursive: true, force: true });
+  // 用 PowerShell 解压（Windows 自带，无需额外依赖）
+  execFileSync('powershell', [
+    '-NoProfile', '-Command',
+    `Expand-Archive -LiteralPath '${ZIP}' -DestinationPath '${TMP}' -Force`,
+  ], { stdio: 'inherit' });
+
+  const find = (dir, name) => {
+    let out = null;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isFile() && e.name.toLowerCase() === name) return p;
+      if (e.isDirectory()) { const r = find(p, name); if (r) return r; }
+    }
+    return out;
+  };
+
+  const srcFf = find(TMP, 'ffmpeg.exe');
+  const srcFp = find(TMP, 'ffprobe.exe');
+  if (!srcFf || !srcFp) throw new Error('压缩包里没找到 ffmpeg.exe / ffprobe.exe');
+
+  fs.copyFileSync(srcFf, ffmpegExe);
+  fs.copyFileSync(srcFp, ffprobeExe);
+
+  fs.rmSync(TMP, { recursive: true, force: true });
   fs.rmSync(ZIP, { force: true });
-  console.log('完成：build/ffmpeg/ffmpeg.exe 与 ffprobe.exe 已就绪。');
-})().catch((error) => {
-  console.error(`setup-ffmpeg 失败：${error.message}`);
+
+  console.log('完成：');
+  console.log('  ' + ffmpegExe + '  ' + (fs.statSync(ffmpegExe).size / 1048576).toFixed(1) + 'MB');
+  console.log('  ' + ffprobeExe + '  ' + (fs.statSync(ffprobeExe).size / 1048576).toFixed(1) + 'MB');
+})().catch((e) => {
+  console.error('失败：' + e.message);
+  console.error('可手动下载 ffmpeg essentials 并把 ffmpeg.exe / ffprobe.exe 放进 build/ffmpeg/');
   process.exit(1);
 });

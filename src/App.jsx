@@ -1,101 +1,51 @@
+import { t, useLanguage } from './i18n';
+// 红果短剧：版本及发行状态见 package.json 和 docs/release-6.4.md。
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
-import { Film, Download, Settings, Play, Home, Search, Clock, User, Megaphone } from './components/icons';
+import { Film, Download, Settings, Play, Home, Search, Clock, User, Heart, Flame } from './components/icons';
 import HongguoDownload from './components/HongguoDownload';
 import DownloadManager from './components/DownloadManager';
 import SettingsPage from './components/Settings';
 import Player from './components/Player';
+import WindowControls from './components/WindowControls';
 import Browse from './components/Browse';
 import PageMenu from './components/PageMenu';
 import WatchHistory from './components/WatchHistory';
 import { initializeTheme } from './theme';
 import useStealthWindow from './components/useStealthWindow';
 import './components/StealthWindow.css';
-import AppUpdateNotice from './components/AppUpdateNotice';
 import DramaFeed from './components/DramaFeed';
 import ReleaseCalendar from './components/ReleaseCalendar';
 import AccountManagement from './components/AccountManagement';
-import CommandPalette from './components/CommandPalette';
-import Backdrop from './components/Backdrop';
-import TitleBar from './components/TitleBar';
-import ReleaseNotesList from './components/ReleaseNotesList';
-import brandIcon from '../build/icon.ico';
-import { useI18n } from './i18n.js';
+import { reportCodecCapability } from './codec-probe';
 
-const SIDEBAR_COLLAPSED_KEY = 'hongguo:sidebar-collapsed';
-function readSidebarCollapsed() {
-  try { return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'; } catch { return false; }
-}
-function PanelLeftIcon({ size = 16 }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <rect x="3" y="3" width="18" height="18" rx="2.5" /><path d="M9.5 3v18" /><path d="M14 9l2 3-2 3" />
-  </svg>;
-}
-
-function MoreIcon({ size = 16 }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-    <circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" />
-  </svg>;
-}
-
-function ToolbarMore({ children }) {
-  const [open, setOpen] = useState(false);
-  const root = useRef(null);
-  const trigger = useRef(null);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const outside = event => { if (!root.current?.contains(event.target)) setOpen(false); };
-    const onKeyDown = event => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    };
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
-
-  return <div className={`toolbar-more ${open ? 'is-open' : ''}`} ref={root}
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-    <button type="button" className="toolbar-more-trigger" ref={trigger}
-      aria-label="更多窗口与播放操作" aria-expanded={open}
-      aria-controls={open ? 'toolbar-more-menu' : undefined} title="更多操作"
-      onClick={() => setOpen(value => !value)}>
-      <MoreIcon size={17} /><span>更多</span>
-    </button>
-    <div id="toolbar-more-menu" className="toolbar-more-menu" role="group" aria-label="窗口与播放操作"
-      onClick={event => {
-        if (!event.target.closest('button')) return;
-        if (event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) trigger.current?.focus();
-        setOpen(false);
-      }}>
-      {children}
-    </div>
-  </div>;
-}
-
+// NavigationView 式主导航：group 只决定侧边栏分组，id / 路由与各视图 props 一律不变。
 const MENU = [
-  { id: 'browse', label: '发现短剧', labelKey: 'nav.browse', icon: Home },
-  { id: 'feed', label: '热播推荐', labelKey: 'nav.feed', icon: Film },
-  { id: 'download', label: '搜索与下载', labelKey: 'nav.download', icon: Search },
-  { id: 'player', label: '我的剧库', labelKey: 'nav.player', icon: Play },
-  { id: 'history', label: '观看记录', labelKey: 'nav.history', icon: Clock },
-  { id: 'calendar', label: '收藏与上新', labelKey: 'nav.calendar', icon: Clock },
-  { id: 'manager', label: '下载管理', labelKey: 'nav.manager', icon: Download },
-  { id: 'account', label: '登录账号', labelKey: 'nav.account', icon: User },
-  { id: 'announcements', label: '更新日志', labelKey: 'nav.announcements', icon: Megaphone },
-  { id: 'settings', label: '设置', labelKey: 'nav.settings', icon: Settings },
+  { id: 'browse', label: '发现短剧', icon: Home, group: 'content' },
+  { id: 'feed', label: '热播推荐', icon: Flame, group: 'content' },
+  { id: 'download', label: '搜索与下载', icon: Search, group: 'content' },
+  { id: 'player', label: '我的剧库', icon: Play, group: 'library' },
+  { id: 'history', label: '观看记录', icon: Clock, group: 'library' },
+  { id: 'calendar', label: '收藏与上新', icon: Heart, group: 'library' },
+  { id: 'manager', label: '下载管理', icon: Download, group: 'library' },
+  { id: 'account', label: '红果账号', icon: User, group: 'library' },
+  { id: 'settings', label: '设置', icon: Settings, group: 'system' },
 ];
 
-export default function App() {
-  const localeApi = typeof useI18n === 'function' ? useI18n() : { locale: 'zh-CN', t: (_key, fallback) => fallback };
-  const { t, locale = 'zh-CN' } = localeApi;
+const SIDEBAR_GROUPS = [
+  { id: 'content', label: '内容' },
+  { id: 'library', label: '我的' },
+];
+
+export default function App({ platformPages = {} }) {
+  useLanguage();
+  const mobile = window.electronAPI.platform === 'android';
+  const [moreOpen, setMoreOpen] = useState(false);
+  const navigationHistory = useRef(['browse']);
+  const backNavigation = useRef(false);
+  useEffect(() => { if (mobile) console.info('HG:shared-react:ready'); }, [mobile]);
   const { stealthMode, toggleStealth, stealthError } = useStealthWindow();
+  const [wakeRegionFocus, setWakeRegionFocus] = useState(0);
+  const [wakeSettingsOpening, setWakeSettingsOpening] = useState(false);
   useLayoutEffect(() => initializeTheme(), []);
   const [layout, setLayout] = useState('landscape');
   const [layoutBusy, setLayoutBusy] = useState(false);
@@ -104,38 +54,27 @@ export default function App() {
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);
+  // 无边框窗口：最大化状态（最大化/还原图标切换）。
+  const [isMaximized, setIsMaximized] = useState(false);
+  // 圆角窗口：全屏时四角也要归零，与最大化共用同一处理。
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const layoutLock = useRef(false);
   const [page, setPage] = useState('browse');
   const pageRef = useRef('browse');
+  // 独立播放页：点播放进入（只剩播放器），返回键回到剧库视图。
+  const [watchMode, setWatchMode] = useState(false);
   const calendarRequest = useRef(0);
   const calendarOpeningRef = useRef(false);
   const [calendarOpening, setCalendarOpening] = useState('');
   const [visited, setVisited] = useState(['browse']);
   const [storageError, setStorageError] = useState('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [searchSeed, setSearchSeed] = useState('');
   const [appInfo, setAppInfo] = useState(null); // { version, brand, appName }
-  const [windowState, setWindowState] = useState({ maximized: false, comp: null });
-  const handleWindowState = useCallback((patch) => {
-    if (!patch) return;
-    setWindowState(prev => ({ ...prev, ...patch }));
-  }, []);
   const [playerMounted, setPlayerMounted] = useState(false);
-  // watchMode：播放器是否处于独立播放页（铺满窗口、无顶栏）。
-  // 进入由 Player 的 onEnterWatch 触发；离开播放页时由 navigate 复位。
-  const [watchMode, setWatchMode] = useState(false);
-  const togglePin = useCallback(async () => {
-    if (pinBusy) return;
-    setPinBusy(true);
-    try {
-      const next = await window.electronAPI.setAlwaysOnTop(!alwaysOnTop);
-      setAlwaysOnTop(next === true);
-    } catch { /* 置顶切换失败不阻塞 */ } finally { setPinBusy(false); }
-  }, [alwaysOnTop, pinBusy]);
   const floatingPlayer = useRef(false);
   const setFloatingPlayer = useCallback(value => { floatingPlayer.current = value; }, []);
   const [playerTarget, setPlayerTarget] = useState(null); // 浏览页点播 -> 播放页选中
+  // 顶栏搜索框：输入留在壳里，提交后路由到搜索页并把关键词递过去。
+  const [searchQuery, setSearchQuery] = useState('');
   const rememberPlayerSeries = useCallback((seriesId) => {
     // 保留命令时间戳避免重复初始化；重新挂载时只按当前系列的最新断点恢复。
     setPlayerTarget(target => ({ seriesId, resume: true, autoplay: false, ts: target?.ts }));
@@ -144,33 +83,50 @@ export default function App() {
   useEffect(() => {
     window.electronAPI.getWindowLayout?.().then(setLayout);
     window.electronAPI.getAlwaysOnTop?.().then(setAlwaysOnTop);
+    window.electronAPI.isWindowMaximized?.().then(value => { if (typeof value === 'boolean') setIsMaximized(value); }).catch(() => {});
+    window.electronAPI.isWindowFullscreen?.().then(value => { if (typeof value === 'boolean') setIsFullscreen(value); }).catch(() => {});
     window.electronAPI.getAppInfo().then((info) => {
       setAppInfo(info);
-    }).catch(() => { /* 应用信息读不到时用默认展示，不阻塞启动 */ });
-  }, []);
-
-  // Ctrl+K 全局搜索；输入框聚焦时不抢占。
-  useEffect(() => {
-    if (typeof window.addEventListener !== 'function') return undefined; // 测试桩无事件监听
-    const onKeyDown = (event) => {
-      if ((event.ctrlKey || event.metaKey) && (event.key === 'k' || event.key === 'K')) {
-        const target = event.target;
-        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
-        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-        event.preventDefault();
-        setPaletteOpen(true);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  const toggleSidebarCollapsed = () => {
-    setSidebarCollapsed(value => {
-      try { window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, value ? '0' : '1'); } catch { /* 仅本会话生效 */ }
-      return !value;
     });
-  };
+    // 编解码自适应：启动时探 H.264/HEVC 原生解码能力报给主进程选流用；
+    // 未探到之前主进程按“都可播”处理，现有行为不变。
+    if (typeof reportCodecCapability === 'function') reportCodecCapability();
+  }, []);
+
+  // 最大化状态变化（标题栏双击、Win+↑ 等）回推渲染进程，切换最大化/还原图标。
+  useEffect(() => {
+    if (!window.electronAPI.onWindowMaximizeChanged) return undefined;
+    return window.electronAPI.onWindowMaximizeChanged(setIsMaximized);
+  }, []);
+
+  // 全屏状态变化回推渲染进程（与最大化同理）。
+  useEffect(() => {
+    if (!window.electronAPI.onWindowFullscreenChanged) return undefined;
+    return window.electronAPI.onWindowFullscreenChanged(setIsFullscreen);
+  }, []);
+
+  // 圆角窗口：最大化、全屏或真正放视频时四角归零，避免四角露底；其余状态保持圆角。
+  // 播放页（page === 'player' && watchMode）改直角：视频硬件层圆角黑线修了三轮未果，播放页不再用圆角；
+  // 注意侧栏“我的剧库”也是 page === 'player'，但 watchMode 为 false、是剧库视图（主界面），必须保持圆角；
+  // 只有点播放进 watch-mode 才算真正放视频。切页或退出 watch-mode 时 effect 重跑去掉 window-square，自动恢复圆角。
+  // 测试桩里的 document 可能没有 documentElement/classList，这里只做有就切、没有就跳过。
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement?.classList?.toggle('window-square', isMaximized || isFullscreen || (page === 'player' && watchMode));
+  }, [isMaximized, isFullscreen, page, watchMode]);
+
+  // 无边框窗口控制：关闭只发关闭请求，播放页回主界面、主界面关应用由主进程决定。
+  const minimizeWindow = () => { window.electronAPI.minimizeWindow?.(); };
+  const toggleMaximizeWindow = () => { window.electronAPI.toggleMaximizeWindow?.().then(value => { if (typeof value === 'boolean') setIsMaximized(value); }).catch(() => {}); };
+  const closeWindow = () => { window.electronAPI.closeWindow?.(); };
+  // 置顶切换：主界面顶栏按钮与播放页顶栏钉子共用同一状态与同一处理。
+  const toggleAlwaysOnTop = useCallback(async () => {
+    if (pinBusy) return;
+    setPinBusy(true);
+    try { setAlwaysOnTop(await window.electronAPI.setAlwaysOnTop(!alwaysOnTop)); }
+    catch { setStorageError('置顶切换失败，请重试。'); }
+    finally { setPinBusy(false); }
+  }, [pinBusy, alwaysOnTop]);
 
   useEffect(() => window.electronAPI.onStorageError?.((data) => {
     setStorageError(data === null ? '' : data?.error || '数据保存失败，请检查磁盘空间和目录权限后重试。');
@@ -182,33 +138,100 @@ export default function App() {
     return window.electronAPI.onNavigate((data) => {
       if (!data || !data.page) return;
       if (data.payload) setPlayerTarget({ ...data.payload, ts: Date.now() });
-      // 点播导航（playSeries）必须直接进独立播放页：只切 page 不置 watchMode
-      // 会停在剧库网格（播放已起、画面在网格后头）。侧栏/命令面板的裸 navigate
-      // 不带 payload，不走这里，进剧库仍是网格。
-      if (data.page === 'player' && data.payload) setWatchMode(true);
       navigate(data.page);
+      // 点播放进来的才进独立播放页；点侧边栏“我的剧库”只进剧库视图。
+      if (data.page === 'player' && data.payload) setWatchMode(true);
     });
   }, []);
 
+  // 播放页状态回推主进程：窗口 X 在播放页回主界面、主界面正常关闭。
+  useEffect(() => {
+    window.electronAPI.setWatchMode?.(watchMode);
+  }, [watchMode]);
+
+  // 主进程要求退出播放页（播放页点了窗口 X）：回主界面，不关应用。
+  // 只 setWatchMode(false) 不够：page 还是 'player'，window-square 不会去掉，
+  // 主界面会一直是直角；必须 navigate 回主界面页（默认 browse），page 离开
+  // 'player' 后 effect 重跑去掉 window-square，圆角恢复。
+  useEffect(() => {
+    if (!window.electronAPI.onExitWatchRequest) return undefined;
+    return window.electronAPI.onExitWatchRequest(() => { setWatchMode(false); navigate('browse'); });
+  }, []);
+
   const navigate = (nextPage) => {
+    setMoreOpen(false);
+    // 切页即退出独立播放：侧边栏点“我的剧库”是剧库视图，点播放才由 onNavigate 再进播放页。
+    setWatchMode(false);
+    if (mobile && nextPage !== pageRef.current) {
+      if (!backNavigation.current) navigationHistory.current.push(nextPage);
+      backNavigation.current = false;
+    }
     if (nextPage !== pageRef.current) {
       calendarRequest.current++;
       calendarOpeningRef.current = false;
       setCalendarOpening('');
       pageRef.current = nextPage;
     }
-    if (nextPage !== 'player') setWatchMode(false);
     if (nextPage === 'player' || (nextPage === 'feed' && !floatingPlayer.current)) setPlayerMounted(nextPage === 'player');
     setVisited((pages) => pages.includes(nextPage) ? pages : [...pages, nextPage]);
     setPage(nextPage);
   };
+
+  // 顶栏搜索不改搜索视图接口：经 DOM 把关键词递给搜索页已有的关键词输入框
+  //（input[list="local-search-suggestions"]），填入后另起一拍回车触发其自有搜索。
+  // 找不到输入框时只完成路由，关键词仍留在顶栏搜索框里，不丢。
+  const forwardHeaderQuery = (query) => {
+    let attempts = 0;
+    const fill = () => {
+      attempts += 1;
+      let input = null;
+      try { input = document.querySelector('input[list="local-search-suggestions"]'); } catch { input = null; }
+      if (!input) { if (attempts < 10) setTimeout(fill, 100); return; }
+      try {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(input, query);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        setTimeout(() => {
+          try { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); } catch { /* 搜索页已打开，用户可手动回车 */ }
+        }, 120);
+      } catch { /* 搜索页已打开，关键词仍在顶栏搜索框里 */ }
+    };
+    setTimeout(fill, 80);
+  };
+
+  const submitHeaderSearch = (event) => {
+    event.preventDefault();
+    const query = searchQuery.trim();
+    navigate('download');
+    if (query) forwardHeaderQuery(query);
+  };
+
+  useEffect(() => {
+    if (!mobile) return;
+    window.appBack = () => {
+      if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return true; }
+      if (moreOpen) { setMoreOpen(false); return true; }
+      if (episodesOpen) { setEpisodesOpen(false); return true; }
+      if (watchMode) { setWatchMode(false); return true; }
+      if ([...document.querySelectorAll('[role="dialog"], .browse-drawer, .proxy-modal, .player-confirm')].some(element => element.getClientRects().length)) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;
+      }
+      if (navigationHistory.current.length > 1) {
+        navigationHistory.current.pop(); backNavigation.current = true;
+        navigate(navigationHistory.current.at(-1)); return true;
+      }
+      return false;
+    };
+    return () => { delete window.appBack; };
+  }, [mobile, moreOpen, episodesOpen, watchMode]);
 
   const renderPage = (id) => {
     switch (id) {
       case 'browse':
         return <Browse active={page === id} onNavigate={navigate} />;
       case 'player':
-        return playerMounted ? <Player portrait={layout === 'portrait'} episodesOpen={episodesOpen} setEpisodesOpen={setEpisodesOpen} actionsHidden={actionsHidden || (borderless && layout === 'portrait')} active={page === id} target={playerTarget} onSeriesSelected={rememberPlayerSeries} onFloatingChange={setFloatingPlayer} onNavigate={navigate} watchMode={watchMode} onEnterWatch={() => setWatchMode(true)} isMaximized={windowState.maximized} onMinimizeWindow={() => window.electronAPI.windowMinimize?.()} onToggleMaximizeWindow={() => window.electronAPI.windowToggleMaximize?.()} onCloseWindow={() => window.electronAPI.windowClose?.()} alwaysOnTop={alwaysOnTop} onToggleAlwaysOnTop={togglePin} pinBusy={pinBusy} /> : null;
+        return playerMounted ? <Player portrait={layout === 'portrait'} episodesOpen={episodesOpen} setEpisodesOpen={setEpisodesOpen} actionsHidden={actionsHidden || (borderless && layout === 'portrait')} active={page === id} target={playerTarget} onSeriesSelected={rememberPlayerSeries} onFloatingChange={setFloatingPlayer} onNavigate={navigate} watchMode={watchMode} onEnterWatch={() => setWatchMode(true)} isMaximized={isMaximized} onMinimizeWindow={minimizeWindow} onToggleMaximizeWindow={toggleMaximizeWindow} onCloseWindow={closeWindow} alwaysOnTop={alwaysOnTop} onToggleAlwaysOnTop={toggleAlwaysOnTop} pinBusy={pinBusy} /> : null;
       case 'feed':
         return page === 'feed' ? <DramaFeed onNavigate={navigate} /> : null;
       case 'calendar':
@@ -240,21 +263,12 @@ export default function App() {
         return <AccountManagement active={page === id} />;
       case 'manager':
         return <DownloadManager active={page === id} onNavigate={navigate} />;
-      case 'announcements':
-        return <div className="settings-container">
-          <div className="settings-header"><Megaphone size={22} /><div><h2>{t('announcements.title', '更新日志')}</h2><p className="page-description">{t('announcements.subtitle', '检查新版本，查看每个版本更新了什么。')}</p></div></div>
-          <section className="settings-card" aria-label={t('announcements.title', '检测更新设置')}>
-            <p className="settings-hint">自动检查更新已取消；新版本请留意发布渠道。</p>
-          </section>
-          <section className="settings-card" aria-label="版本更新日志">
-            <ReleaseNotesList />
-          </section>
-        </div>;
       case 'settings':
-        return <SettingsPage active={page === id} preview={appInfo?.preview} appInfo={appInfo} />;
+        if (platformPages.settings) return React.createElement(platformPages.settings, { active: page === id, appInfo });
+        return <SettingsPage active={page === id} preview={appInfo?.preview} appInfo={appInfo} wakeRegionFocus={wakeRegionFocus} />;
       case 'download':
       default:
-        return <HongguoDownload active={page === id} onNavigate={navigate} seedTerm={searchSeed} />;
+        return <HongguoDownload active={page === id} onNavigate={navigate} />;
     }
   };
 
@@ -279,104 +293,118 @@ export default function App() {
   const isMac = appInfo?.platform === 'darwin' || (!appInfo?.platform && /Mac/.test(navigator.platform));
   const currentPage = MENU.find((item) => item.id === page);
 
+  const renderSidebarItem = (item) => {
+    const Icon = item.icon;
+    return (
+      <button key={item.id} className={`sidebar-item ${page === item.id ? 'active' : ''}`}
+        aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
+        <Icon size={19} /><span>{t(item.label)}</span>
+      </button>
+    );
+  };
+
   return (
-    <>
-    <Backdrop />
-    <div className={`app-shell ${windowState.maximized ? 'window-maximized' : ''}`}
-      style={windowState.maximized && windowState.comp ? { '--titlebar-comp-x': `${windowState.comp.x}px`, '--titlebar-comp-y': `${windowState.comp.y}px` } : undefined}>
-      {!isMac && <TitleBar appName={appInfo?.appName || '红果短剧'} onWindowState={handleWindowState} />}
-      <div className={`app-layout ${stealthMode ? 'stealth-mode' : ''} ${isMac ? 'platform-mac' : ''} layout-${layout} ${page === 'player' ? 'player-focused' : ''} ${borderless && page === 'player' && layout === 'portrait' ? 'player-borderless' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
-      <aside className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''}`} aria-label={t('nav.main', '主导航')}>
+    <div className={`app-layout ${mobile ? 'platform-android' : ''} ${stealthMode ? 'stealth-mode' : ''} ${isMac ? 'platform-mac' : ''} layout-${layout} ${page === 'player' ? 'player-focused' : ''} ${watchMode ? 'watch-focused' : ''} ${borderless && page === 'player' && layout === 'portrait' ? 'player-borderless' : ''}`}>
+      <aside className="sidebar" aria-label={t("主导航")}>
         <div className="sidebar-window-drag" aria-hidden="true" />
         <div className="sidebar-brand">
-          <div className="logo"><img src={brandIcon} alt="" /></div>
-          <div><div className="brand-text">{appInfo?.appName || '红果短剧'}</div><div className="brand-sub">{appInfo?.preview ? '独立体验 · 本机保存' : t('nav.brandSub', '每一集，都值得期待')}</div></div>
+          <div className="logo"><Play size={24} /></div>
+          <div className="brand-text">{t(appInfo?.appName || '红果短剧')}</div>
         </div>
         <nav className="sidebar-menu">
-          <div className="sidebar-group-label">{t('nav.content', '内容')}</div>
-          {MENU.filter((item) => item.id !== 'settings').map((item) => {
-            const Icon = item.icon;
-            return (
-              <button lang={locale} key={item.id} className={`sidebar-item ${page === item.id ? 'active' : ''}`}
-                aria-label={t(item.labelKey, item.label)} title={sidebarCollapsed ? t(item.labelKey, item.label) : undefined}
-                aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
-                <Icon size={19} /><span>{t(item.labelKey, item.label)}</span>
-              </button>
-            );
-          })}
+          {SIDEBAR_GROUPS.map((group) => (
+            <div className="sidebar-group" key={group.id}>
+              <div className="sidebar-group-label">{t(group.label)}</div>
+              {MENU.filter((item) => item.group === group.id).map(renderSidebarItem)}
+            </div>
+          ))}
         </nav>
         <div className="sidebar-footer">
-          <button lang={locale} className={`sidebar-item ${page === 'settings' ? 'active' : ''}`}
-            aria-label={t('nav.settings', '设置')} title={sidebarCollapsed ? t('nav.settings', '设置') : undefined}
+          <button className={`sidebar-item ${page === 'settings' ? 'active' : ''}`}
             aria-current={page === 'settings' ? 'page' : undefined} onClick={() => navigate('settings')}>
-            <Settings size={19} /><span>{t('nav.settings', '设置')}</span>
+            <Settings size={19} /><span>{t("设置")}</span>
           </button>
-          <button lang={locale} className="sidebar-collapse-btn" onClick={toggleSidebarCollapsed}
-            aria-label={sidebarCollapsed ? t('nav.expand', '展开侧栏') : t('nav.collapse', '收起侧栏')} aria-expanded={!sidebarCollapsed}
-            title={sidebarCollapsed ? t('nav.expand', '展开侧栏') : t('nav.collapse', '收起侧栏')}>
-            <PanelLeftIcon size={15} /><span>{t('nav.collapse', '收起')}</span>
-          </button>
-          <div className="footer-note"><span>{appInfo?.preview ? '功能预览' : '红果短剧'}</span><span>{appInfo?.version ? `v${appInfo.version.replace(/^(\d+\.\d+)\.0$/, '$1')}` : ''}</span></div>
+          <div className="footer-note"><span>{t(appInfo?.preview ? '功能预览' : '红果短剧')}</span><span>{t(appInfo?.version ? `v${appInfo.version.replace(/^(\d+\.\d+)\.0$/, '$1')}` : '')}</span></div>
         </div>
       </aside>
       <div className="main-wrapper">
         <header className="window-toolbar">
-          <span lang={locale} className="toolbar-location" aria-live="polite" aria-atomic="true">{currentPage ? t(currentPage.labelKey, currentPage.label) : ''}</span>
+          {mobile ? <><button className="mobile-back btn btn-outline btn-sm" aria-label={t("返回上一页")} onClick={() => window.appBack?.()}>{t("返回")}</button><h1 className="toolbar-location">{t(currentPage?.label)}</h1></> : <span className="toolbar-location">{t(currentPage?.label)}</span>}
           {page === 'player' && layout === 'portrait' && <PageMenu items={MENU} page={page} onNavigate={navigate} />}
-          <button className="toolbar-search" onClick={() => setPaletteOpen(true)} title="全局搜索（Ctrl+K）" aria-label="全局搜索" aria-keyshortcuts="Control+K">
-            <Search size={14} /><span lang={locale}>{t('nav.search', '搜索页面、剧集…')}</span><kbd>Ctrl K</kbd>
-          </button>
+          {!mobile && (
+            <form className="nav-search" role="search" onSubmit={submitHeaderSearch}>
+              <Search size={15} />
+              <input className="nav-search-input" type="search" enterKeyHint="search"
+                value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder={t('搜索剧名…')} aria-label={t('搜索剧名')} />
+              {searchQuery && <button type="button" className="nav-search-clear" aria-label={t('清除搜索')} onClick={() => setSearchQuery('')}>×</button>}
+            </form>
+          )}
           <div className="toolbar-actions">
-            <span className="toolbar-caption">{appInfo?.preview ? t('nav.preview', '功能预览') : '红果短剧'}</span>
-            {page === 'player' && <ToolbarMore>
-              <button className="btn btn-outline btn-sm" onClick={() => { setEpisodesOpen(false); toggleStealth(true); }} title="小窗置顶播放并在支持的系统上跨虚拟桌面可见；鼠标移开时暂停隐藏，移回继续；Esc 退出">小窗模式</button>
-              {layout === 'portrait' && <button className="btn btn-outline btn-sm portrait-episodes-toggle" aria-expanded={episodesOpen}
-                aria-controls="player-episode-panel" onClick={() => setEpisodesOpen(open => !open)}>{episodesOpen ? '收起选集' : '选集'}</button>}
-              <button className="btn btn-outline btn-sm player-actions-toggle" aria-pressed={actionsHidden || borderless && layout === 'portrait'}
-                onClick={() => {
-                  if (borderless && layout === 'portrait') { setBorderless(false); setActionsHidden(false); }
-                  else setActionsHidden(hidden => !hidden);
-                }}>{actionsHidden || borderless && layout === 'portrait' ? '显示按钮' : '隐藏按钮'}</button>
-              {layout === 'portrait' && <button className="btn btn-outline btn-sm borderless-toggle" aria-pressed={borderless}
-                onClick={() => setBorderless(value => !value)}>{borderless ? '恢复边框' : '去掉边框'}</button>}
-              <button className="btn btn-outline btn-sm pin-toggle" aria-pressed={alwaysOnTop} disabled={pinBusy}
-                aria-label={alwaysOnTop ? '取消置顶' : '置顶'} title={alwaysOnTop ? '取消置顶' : '置顶'}
-                onClick={async () => {
-                  setPinBusy(true);
-                  try { setAlwaysOnTop(await window.electronAPI.setAlwaysOnTop(!alwaysOnTop)); }
-                  catch { setStorageError('置顶切换失败，请重试。'); }
-                  finally { setPinBusy(false); }
-                }}><svg width="17" height="17" viewBox="0 0 24 24" fill={alwaysOnTop ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 3h8l-1 6 4 4v2H5v-2l4-4-1-6Z" /><path d="M12 15v6" /></svg><span className="toolbar-action-label">{alwaysOnTop ? '取消置顶' : '置顶'}</span></button>
-            </ToolbarMore>}
+            {!mobile && page === 'player' && <button className="btn btn-outline btn-sm" onClick={() => { setEpisodesOpen(false); toggleStealth(true); }} title={t("小窗置顶播放并在支持的系统上跨虚拟桌面可见；鼠标移开时暂停隐藏，移回继续；Esc 退出")}>{t("小窗模式")}</button>}
+            {!mobile && page === 'player' && layout === 'portrait' && <button className="btn btn-outline btn-sm portrait-episodes-toggle" aria-expanded={episodesOpen}
+              aria-controls="player-episode-panel" onClick={() => setEpisodesOpen(open => !open)}>{t(episodesOpen ? '收起选集' : '选集')}</button>}
+            {page === 'player' && <button className="btn btn-outline btn-sm player-actions-toggle" aria-pressed={actionsHidden || borderless && layout === 'portrait'}
+              onClick={() => {
+                if (borderless && layout === 'portrait') { setBorderless(false); setActionsHidden(false); }
+                else setActionsHidden(hidden => !hidden);
+              }}>{t(actionsHidden || borderless && layout === 'portrait' ? '显示按钮' : '隐藏按钮')}</button>}
+            {page === 'player' && layout === 'portrait' && <button className="btn btn-outline btn-sm borderless-toggle" aria-pressed={borderless}
+              onClick={() => setBorderless(value => !value)}>{t(borderless ? '恢复边框' : '去掉边框')}</button>}
+            <button className="btn btn-outline btn-sm pin-toggle" aria-pressed={alwaysOnTop} disabled={pinBusy}
+              aria-label={t(alwaysOnTop ? '取消置顶' : '置顶')} title={t(alwaysOnTop ? '取消置顶' : '置顶')}
+              onClick={toggleAlwaysOnTop}><svg width="17" height="17" viewBox="0 0 24 24" fill={alwaysOnTop ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 3h8l-1 6 4 4v2H5v-2l4-4-1-6Z" /><path d="M12 15v6" /></svg></button>
             <button className="btn btn-outline btn-sm layout-toggle" onClick={toggleLayout}
               disabled={layoutBusy} aria-pressed={layout === 'portrait'}
-              aria-label={layout === 'portrait' ? '切换横屏版' : '切换竖屏版'}
-              title={layout === 'portrait' ? '恢复横屏窗口与布局' : '切换竖屏窗口，放大竖屏视频'}>
+              aria-label={t(layout === 'portrait' ? '切换横屏版' : '切换竖屏版')}
+              title={t(layout === 'portrait' ? '恢复横屏窗口与布局' : '切换竖屏窗口，放大竖屏视频')}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
                 {layout === 'portrait' ? <rect x="3" y="6" width="18" height="12" rx="2" /> : <rect x="6" y="3" width="12" height="18" rx="2" />}
               </svg>
-              {layoutBusy ? t('nav.switching', '切换中…') : layout === 'portrait' ? t('nav.landscape', '横屏版') : t('nav.portrait', '竖屏版')}
+              {t(layoutBusy ? '切换中…' : layout === 'portrait' ? '横屏版' : '竖屏版')}
             </button>
           </div>
+          <WindowControls className="toolbar-window-controls" isMaximized={isMaximized} onMinimize={minimizeWindow} onToggleMaximize={toggleMaximizeWindow} onClose={closeWindow} />
         </header>
-        <nav className="compact-navigation" aria-label="竖屏导航">
+        <nav className="compact-navigation" aria-label={t("竖屏导航")}>
           {MENU.map((item) => {
             const Icon = item.icon;
-            return <button lang={locale} key={item.id} aria-current={page === item.id ? 'page' : undefined}
-              onClick={() => navigate(item.id)} title={t(item.labelKey, item.label)}><Icon size={18} /><span>{t(item.labelKey, item.label)}</span></button>;
+            return <button key={item.id} aria-current={page === item.id ? 'page' : undefined}
+              onClick={() => navigate(item.id)} title={t(item.label)}><Icon size={18} /><span>{t(item.label)}</span></button>;
           })}
         </nav>
-        {!appInfo?.preview && <AppUpdateNotice />}
-        {stealthMode && <div className="stealth-toolbar"><span>移开暂停隐藏 · 移回继续</span><button className="btn btn-outline btn-sm" onClick={() => toggleStealth(false)}>退出小窗</button></div>}
-        {stealthError && <div className="app-storage-error" role="alert">{stealthError}</div>}
-        {storageError && <div className="app-storage-error" role="alert"><span>{storageError}</span><button className="btn btn-outline btn-sm" onClick={() => setStorageError('')}>关闭提示</button></div>}
-        {visited.map((id) => <main className="main-content" data-page={id} tabIndex={-1} hidden={page !== id} key={id}>{renderPage(id)}</main>)}
-      </div>
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)}
-        onNavigate={navigate}
-        onSearch={(term) => { setSearchSeed(`${term}#${Date.now()}`); navigate('download'); }} />
+        {stealthMode && <div className="stealth-toolbar"><span>{t("移开暂停隐藏 · 移回继续")}</span><div className="stealth-toolbar-actions">
+          <button className="btn btn-outline btn-sm" disabled={wakeSettingsOpening} onClick={async () => {
+            if (wakeSettingsOpening) return;
+            setWakeSettingsOpening(true);
+            try {
+              const result = await window.electronAPI.setStealthMode(false);
+              if (!result?.success) throw new Error(result?.error || '小窗切换失败，请重试');
+              setWakeRegionFocus(value => value + 1);
+              navigate('settings');
+            } catch (error) { setStorageError(error.message || '小窗切换失败，请重试'); }
+            finally { setWakeSettingsOpening(false); }
+          }}>{t('设置唤醒区域')}</button>
+          <button className="btn btn-outline btn-sm" disabled={wakeSettingsOpening} onClick={() => toggleStealth(false)}>{t("退出小窗")}</button>
+        </div></div>}
+        {stealthError && <div className="app-storage-error" role="alert">{t(stealthError)}</div>}
+        {storageError && <div className="app-storage-error" role="alert"><span>{t(storageError)}</span><button className="btn btn-outline btn-sm" onClick={() => setStorageError('')}>{t("关闭提示")}</button></div>}
+        {visited.map((id) => <main className="main-content" data-page={id} hidden={page !== id} key={id}>{renderPage(id)}</main>)}
+        {mobile && <nav className="mobile-navigation" aria-label={t("手机主导航")}>
+          {MENU.filter(item => ['browse','download','player','history'].includes(item.id)).map(item => {
+            const Icon = item.icon;
+            return <button key={item.id} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon size={21} /><span>{t(({ browse: '发现', download: '搜索', player: '剧库', history: '记录' })[item.id])}</span></button>;
+          })}
+          <button aria-expanded={moreOpen} onClick={() => setMoreOpen(value => !value)}><Settings size={21} /><span>{t("更多")}</span></button>
+        </nav>}
+        {mobile && moreOpen && <div className="mobile-more-mask" onClick={() => setMoreOpen(false)}><section className="mobile-more" role="dialog" aria-modal="true" aria-label={t("更多功能")} onClick={event => event.stopPropagation()}>
+          <h2>{t("更多功能")}</h2>
+          {MENU.filter(item => !['browse','download','player','history'].includes(item.id)).map(item => {
+            const Icon = item.icon; return <button key={item.id} onClick={() => navigate(item.id)}><Icon size={21} /><span>{t(item.label)}</span></button>;
+          })}
+          <button className="btn btn-outline" onClick={() => setMoreOpen(false)}>{t("关闭")}</button>
+        </section></div>}
       </div>
     </div>
-    </>
   );
 }
