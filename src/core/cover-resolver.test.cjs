@@ -192,9 +192,12 @@ test('getCover：78 集详情页也挂了时返回空，不贴错封面', async 
     searchApp: async (kw) => ({ results: appResultsFor(kw) }),
     getPublicDetails: async () => ({ success: false, error: '超时' }),
     searchHongguo: async () => ({ results: [] }),
+    browseRanking: async () => ({ success: true, results: [] }),
   });
   assert.equal(r.cover, '');
   assert.equal(r.source, '');
+  assert.equal(r.placeholder.tier, 'typography', '拿不到封面时必有排版卡兜底，绝不空白');
+  assert.ok(r.placeholder.title.includes('无灵证道'));
 });
 
 // ---- getCover：磁盘缓存 ----
@@ -224,13 +227,14 @@ test('getCover：全部取不到时失败缓存 15 秒，期内不重复解析',
     searchApp: async () => { calls += 1; return { results: [] }; },
     getPublicDetails: async () => { calls += 1; return { success: false, error: 'x' }; },
     searchHongguo: async () => { calls += 1; return { results: [] }; },
+    browseRanking: async () => { calls += 1; return { success: true, results: [] }; },
   };
   const first = await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
   assert.equal(first.cover, '');
   const second = await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
   assert.equal(second.cover, '');
   assert.equal(second.fromCache, true);
-  assert.equal(calls, 3); // 三路各只调了一次
+  assert.equal(calls, 4); // 四路各只调了一次（公开页无 firstVid 不走）
 });
 
 test('evictCover：逐出死地址后下次重新解析', async () => {
@@ -359,6 +363,7 @@ const allFailFetchers = {
   searchApp: async () => ({ results: [] }),
   getPublicDetails: async () => ({ success: false, error: 'x' }),
   searchHongguo: async () => ({ results: [] }),
+  browseRanking: async () => ({ success: true, results: [] }),
 };
 function urlCacheEntry() {
   return JSON.parse(fs.readFileSync(path.join(tmpDir, 'covers.json'), 'utf8')).entries;
@@ -441,6 +446,209 @@ test('getCover：镜像搜索无更多页时只查一页（不空转翻页）', 
     const revived = await resolver.reviveStoredCover(storedCoverFor(s.pic), 'card', new Set());
     assert.ok(revived && revived.cover.includes(s.pic), `${s.title} 复活后应是自己的图`);
   }
+});
+
+// ---- Phase 3：榜单 rung、公开页 rung、file:// 逐出、covers.json 上限、埋点、占位 ----
+
+test('getCover：榜单 rung——前几路都空时总榜第 1 页严格匹配拿到第 17 季', async () => {
+  let rankingCalls = 0;
+  const r = await resolver.getCover(S17.series_id, {
+    title: S17.title, episodeCount: S17.count, ...allFailFetchers,
+    browseRanking: async (category, page) => {
+      rankingCalls += 1;
+      assert.equal(category, 'hot-drama');
+      assert.equal(page, 1);
+      return { success: true, results: [
+        { series_id: S16.series_id, series_title: S16.title, cover: coverFor(S16.series_id), episode_count: 105 },
+        { series_id: S17.series_id, series_title: S17.title, cover: S17_COVER, episode_count: 102 },
+      ] };
+    },
+  });
+  assert.equal(r.source, 'ranking');
+  assert.ok(r.cover.includes('6e699f70a2f7a79abc2c43cc028a4510'));
+  assert.equal(rankingCalls, 1);
+});
+
+test('getCover：榜单里只有错季时继续降级到镜像搜索，不贴错季封面', async () => {
+  let mirrorCalls = 0;
+  const r = await resolver.getCover(S17.series_id, {
+    title: S17.title, episodeCount: S17.count, ...allFailFetchers,
+    browseRanking: async () => ({ success: true, results: [
+      { series_id: S16.series_id, series_title: S16.title, cover: coverFor(S16.series_id), episode_count: 105 },
+    ] }),
+    searchHongguo: async () => {
+      mirrorCalls += 1;
+      return { results: [{ series_id: S17.series_id, series_title: S17.title, cover: S17_COVER, episode_count: 102 }], hasMore: false };
+    },
+  });
+  assert.equal(r.source, 'mirror-search');
+  assert.ok(r.cover.includes('6e699f70a2f7a79abc2c43cc028a4510'));
+  assert.equal(mirrorCalls, 1);
+});
+
+test('resolveViaRanking：榜单失败只回 null，不抛到调用方', async () => {
+  const r = await resolver.resolveViaRanking(S17.title, S17.count, {
+    browseRanking: async () => ({ success: false, error: '榜单挂了' }),
+  });
+  assert.equal(r, null);
+});
+
+test('getCover：公开页 rung——带 firstVid 时播放页兜底；没给 firstVid 不走这一级', async () => {
+  let publicCalls = 0;
+  const playerPage = async (sid, vid) => {
+    publicCalls += 1;
+    assert.equal(sid, S17.series_id);
+    assert.equal(vid, '900001');
+    return { success: true, cover: S17_COVER };
+  };
+  const r = await resolver.getCover(S17.series_id, {
+    title: S17.title, episodeCount: S17.count, firstVid: '900001',
+    ...allFailFetchers, getPublicPlayerPage: playerPage,
+  });
+  assert.equal(r.source, 'public-page');
+  assert.ok(r.cover.includes('6e699f70a2f7a79abc2c43cc028a4510'));
+  assert.equal(publicCalls, 1);
+  // 同一剧不给 firstVid：公开页一级不调用，仍返回空。
+  const r2 = await resolver.getCover(S18.series_id, {
+    title: S18.title, episodeCount: S18.count, ...allFailFetchers,
+    getPublicPlayerPage: playerPage,
+  });
+  assert.equal(r2.cover, '');
+  assert.equal(publicCalls, 1, '没给 firstVid 时公开页一级一次也不应调');
+});
+
+test('evictCover：file:// 地址反查回源 https 再逐出，下次重新解析', async () => {
+  let calls = 0;
+  const fetchers = {
+    searchApp: async (kw) => { calls += 1; return { results: appResultsFor(kw) }; },
+    getPublicDetails: async () => ({ success: false, error: 'x' }),
+    searchHongguo: async () => ({ results: [] }),
+    browseRanking: async () => ({ success: true, results: [] }),
+  };
+  const first = await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
+  assert.ok(first.cover.startsWith('https://'));
+  const dl = await resolver.downloadCoverBytes(first.cover, 'card');
+  assert.ok(dl.localFile && fs.existsSync(dl.localFile));
+  const second = await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
+  assert.ok(second.cover.startsWith('file://'), '字节已落盘应给本地地址');
+  assert.equal(second.fromCache, true);
+  resolver.evictCover(S17.series_id, second.cover, { title: S17.title, episodeCount: S17.count });
+  assert.ok(!fs.existsSync(dl.localFile), '源 https 反查到后字节文件应被删掉');
+  const entries = JSON.parse(fs.readFileSync(path.join(tmpDir, 'covers.json'), 'utf8')).entries;
+  assert.equal(entries[`sid:${S17.series_id}`], undefined, 'URL 缓存条目也应逐出');
+  const third = await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
+  assert.equal(third.fromCache, false);
+  assert.equal(calls, 2, '逐出后下次重新解析，不拿缓存里的死地址');
+});
+
+test('evictCover：反查不到的 file:// 直接删文件本身、不抛错', async () => {
+  const stray = path.join(tmpDir, 'stray-cover.jpg');
+  fs.writeFileSync(stray, Buffer.alloc(2048, 0));
+  const fileUrl = `file://${stray}`;
+  assert.doesNotThrow(() => resolver.evictCover(S17.series_id, fileUrl, { title: S17.title, episodeCount: S17.count }));
+  assert.ok(!fs.existsSync(stray), '调用方既已判定它死了，反查不到也删文件本身');
+});
+
+test('covers.json 写盘时清过期条目、超上限丢最旧', async () => {
+  const now = Date.now();
+  const seeded = { version: 1, entries: {
+    'sid:111': { cover: 'https://example.com/dead.jpeg', source: 'app-search', fetchedAt: now - 10000, expiresAt: now - 1000 },
+    'sid:222': { cover: 'https://example.com/keep.jpeg', source: 'app-search', fetchedAt: now - 1000, expiresAt: now + 7 * 24 * 3600 * 1000 },
+  } };
+  fs.writeFileSync(path.join(tmpDir, 'covers.json'), JSON.stringify(seeded), 'utf8');
+  const fetchers = {
+    searchApp: async (kw) => ({ results: appResultsFor(kw) }),
+    getPublicDetails: async () => ({ success: false, error: 'x' }),
+    searchHongguo: async () => ({ results: [] }),
+    browseRanking: async () => ({ success: true, results: [] }),
+  };
+  await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
+  const after = JSON.parse(fs.readFileSync(path.join(tmpDir, 'covers.json'), 'utf8')).entries;
+  assert.equal(after['sid:111'], undefined, '过期条目写盘时顺带清掉');
+  assert.ok(after['sid:222'], '有效条目保留');
+  assert.ok(after[`sid:${S17.series_id}`], '新解析的条目在');
+  // 上限：2005 条有效条目写盘后只剩 MAX 条，且丢的是最旧的。
+  const many = { version: 1, entries: {} };
+  for (let i = 0; i < resolver.MAX_URL_CACHE_ENTRIES + 5; i++) {
+    many.entries[`sid:9${String(i).padStart(6, '0')}`] = {
+      cover: `https://example.com/c${i}.jpeg`, source: 'app-search',
+      fetchedAt: now - (resolver.MAX_URL_CACHE_ENTRIES + 5 - i), expiresAt: now + 7 * 24 * 3600 * 1000,
+    };
+  }
+  fs.writeFileSync(path.join(tmpDir, 'covers.json'), JSON.stringify(many), 'utf8');
+  resolver.resetConfiguration();
+  resolver.configure({ userDataDir: tmpDir, fetchImage: async () => minimalJpeg() });
+  await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
+  const capped = JSON.parse(fs.readFileSync(path.join(tmpDir, 'covers.json'), 'utf8')).entries;
+  assert.equal(Object.keys(capped).length, resolver.MAX_URL_CACHE_ENTRIES);
+  assert.equal(capped['sid:9000000'], undefined, '最旧的 5 条应被丢掉');
+  assert.ok(capped[`sid:${S17.series_id}`], '新条目在上限内');
+});
+
+test('cover.stats 埋点：请求数/缓存命中/失败率/各级尝试数可读', async () => {
+  const fetchers = {
+    // App 搜索故意慢 10ms：详情路的失败 attempt 先入 attempts，log() 记数时两路都在，
+    // 否则 firstNonEmpty 在 App 搜索命中后立即结算，详情路的 attempt 可能晚于记数。
+    searchApp: async (kw) => { await new Promise((r) => setTimeout(r, 10)); return { results: appResultsFor(kw) }; },
+    getPublicDetails: async () => ({ success: false, error: 'x' }),
+    searchHongguo: async () => ({ results: [] }),
+    browseRanking: async () => ({ success: true, results: [] }),
+  };
+  const ok = await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
+  assert.equal(ok.source, 'app-search');
+  const empty = await resolver.getCover(S18.series_id, {
+    title: S18.title, episodeCount: S18.count,
+    searchApp: async () => ({ results: [] }),
+    getPublicDetails: async () => ({ success: false, error: 'x' }),
+    searchHongguo: async () => ({ results: [] }),
+    browseRanking: async () => ({ success: true, results: [] }),
+  });
+  assert.equal(empty.cover, '');
+  const cached = await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
+  assert.equal(cached.fromCache, true);
+  const stats = resolver.getCoverCacheStats();
+  assert.equal(stats.requests, 3);
+  assert.equal(stats.cacheHits, 1);
+  assert.equal(stats.resolved, 1);
+  assert.equal(stats.empty, 1);
+  assert.equal(stats.failureRate, 0.5, '新鲜解析 2 次、空 1 次，失败率 0.5');
+  assert.equal(stats.routes['app-search'].ok, 1);
+  assert.equal(stats.routes['app-search'].noMatch, 1);
+  assert.equal(stats.routes['mirror-detail'].error, 2);
+  assert.equal(stats.routes['mirror-search'].noMatch, 1);
+  assert.equal(stats.routes.ranking.noMatch, 1);
+});
+
+test('placeholder：同一标题确定性取色，不同标题取色分散', () => {
+  const placeholder = require('./cover-placeholder');
+  const a = placeholder.placeholderFor({ title: S17.title, seriesId: S17.series_id });
+  const b = placeholder.placeholderFor({ title: S17.title, seriesId: S17.series_id });
+  assert.deepEqual(a, b, '同一标题永远同一张卡');
+  assert.equal(a.tier, 'typography');
+  assert.equal(a.title, S17.title);
+  assert.equal(a.shortTitle, `${S17.title.slice(0, 14)}…`, '长标题截断加省略号');
+  assert.equal(a.initials, '谁说');
+  assert.equal(a.accent, '#f2a93b');
+  const gradients = new Set();
+  for (let i = 0; i < 20; i++) {
+    gradients.add(placeholder.placeholderFor({ title: `测试剧${i}`, seriesId: `${i}` }).background.from);
+  }
+  assert.ok(gradients.size >= 5, '20 个不同标题应分散到至少 5 种底色');
+  const long = placeholder.placeholderFor({ title: '这是一个特别长的剧名用来测截断第十七季', seriesId: '1' });
+  assert.ok(long.shortTitle.length <= 15 && long.shortTitle.endsWith('…'), '长标题截断加省略号');
+});
+
+test('getCover：成功时也带 placeholder（供图片淡入前垫底）', async () => {
+  const r = await resolver.getCover(S17.series_id, {
+    title: S17.title, episodeCount: S17.count,
+    searchApp: async (kw) => ({ results: appResultsFor(kw) }),
+    getPublicDetails: async () => ({ success: false, error: 'x' }),
+    searchHongguo: async () => ({ results: [] }),
+    browseRanking: async () => ({ success: true, results: [] }),
+  });
+  assert.ok(r.cover);
+  assert.equal(r.placeholder.tier, 'typography');
+  assert.equal(r.placeholder.title, S17.title);
 });
 
 // ---- 现场验证说明（沙盒外需真机确认，见回报） ----

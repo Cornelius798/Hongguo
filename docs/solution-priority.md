@@ -75,6 +75,24 @@ Phase 2 只做取流/签名 + 播放引擎（主通道、签名双轨、bytevc2�
 | 核心服务接线（`stream.*` / `playback.*` / `catalog.nextSeason`） | 2 融合 | Phase 1 服务骨架 + 上面各引擎模块；单个动作失败只返回 `{ok:false}`；密钥不出返回体（`contentKey`/`spadeA` 只放内存）；`min_app_version` 基线 `2.0.10` 未动（版本门对齐等 profile 重新发布时处理） |
 | 逆向 | 4 逆向-待验证 | 只有两处沾逆向边且都未证实：主通道响应包络、目录接口请求形态；都按宽容解析 + 标注待验证处理，不写定论 |
 
+## Phase 3 每个关键模块走了哪一级
+
+Phase 3 只做封面（预解析接通、多源降级验通、分级占位、失败率埋点、
+审计小项），不做弹幕/下载/UI/播放器 UI/设置页，不碰
+`multi_video_model/v1/` 与 `video_model/v1/` 的冲突结论。
+
+| 模块 | 级别 | 说明 |
+|------|------|------|
+| 预解析队列（`cover.prefetch` + `cover-prefetch.js`） | 1 借鉴 + 2 融合 | 借鉴 Emby 服已验证的预解析模式（新剧插最前面、第 1 集先解析）；融合 duanju-zero 自有 cover-resolver 作解析底子；与 Phase 2 的 `catalog.nextSeason` 共用同一套找季逻辑（`findNextSeasonFor`），不重复造轮子 |
+| 榜单 rung（总榜第 1 页） | 3 搜 + 2 融合 | 链路顺序来自调研报告 §6.3（搜到的最优组合：详情→搜索→榜单→镜像→公开页）；取数用 duanju-zero 自有 `catalog.browseList`（融合），只查总榜第 1 页、严格匹配 |
+| 公开页 rung（播放页，带第 1 集 vid） | 2 融合 | duanju-zero 自有 `public-details.fetchPublicDetails`（与镜像详情页同源，换 vid 走播放页、不同 CDN 边缘）；只有调用方给了 `firstVid` 才走 |
+| 分级占位排版卡（`cover-placeholder.js`） | 1 借鉴 + 自研 | 借鉴 shortdramabox Aurora“耗尽后纯色占位、绝不留白”的思路；确定性取色纯函数是自研（无上游可抄）；骨架屏（加载态）属 UI 层，留给 UI phase |
+| 失败率埋点（`cover.stats`） | 2 融合 | duanju-zero Phase 1 诊断日志思路的延伸：`[CoverRequest]` 日志已有，内存聚合计数（请求/命中/失败率/各级尝试数）是新增 |
+| `evictCover` file:// 反查（审计小项） | 2 融合 | 审计修法原样落：先反查回源 https 再逐出；反查不到时直接删文件本身 |
+| `covers.json` 上限（审计小项） | 2 融合 | 审计修法原样落：写盘时顺带清过期条目；另加 2000 条上限、超限丢最旧 |
+| `coverImageModel.mjs` Map 上限（审计小项） | 2 融合（引擎侧）+ 留给 UI phase（渲染层） | 引擎侧 `memoryUrlCache` / `memoryByteIndex` 已有 360 条上限（Phase 3 复核，测试覆盖）；渲染层模型在新项目不存在（duanju-zero 旧壳坐标），重建时再加条数上限 |
+| 逆向 | — | Phase 3 不做。封面逆向需求轻（调研 §7：只需摸清各端点封面字段与 URL 有效期/格式变体），本 phase 只做工程链路（多源降级 + 双层缓存 + 分级占位） |
+
 ## 后续 phase 的用法
 
 每个模块定方案时，先在 `docs/parity-checklist.md` 里找到对应条目，再按本文件四级顺序定：

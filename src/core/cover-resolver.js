@@ -18,7 +18,7 @@
  *    不跨模块复用）；`cover-resolver.test.cjs` 用同一组真值断言两边结果一致，
  *    防止两份实现漂移。
  *
- * 链路（按顺序，任一环节命中即返回）：
+ * 链路（按顺序，任一环节命中即返回；Phase 3 补齐调研 §6.3 的五级）：
  *   1. 磁盘 URL 缓存（userData/covers.json，成功 7 天、失败 15 秒）；
  *   2. 并行：App 标题搜索（严格匹配） + 镜像详情页（按登记 series_id，15 秒封顶）；
  *   2b. 存量封面复活：注册表里记的旧地址即使签名过期，novel-pic id 仍指向
@@ -26,10 +26,14 @@
  *       byteimg，不经过任何搜索/详情页；三路取源在用户网络上都慢或不通时，
  *       这是唯一能把死封面救回来的路。只认「本季自己记下的旧地址」派生的
  *       模板，不可能贴错季；落盘前验字节魔数，无效字节不进缓存、不返回；
- *   3. 兜底：镜像标题搜索（严格匹配，翻页找——多季剧的目标季常在第 2–5 页，
+ *   3. 榜单/推荐流封面（Phase 3 新增）：总榜第 1 页，严格匹配；
+ *   4. 兜底：镜像标题搜索（严格匹配，翻页找——多季剧的目标季常在第 2–5 页，
  *      只查第 1 页时第 15/25 季这类永远搜不到）；
- *   4. 解析到的 URL 持久化；图片字节后台进磁盘缓存（userData/covers/，SHA1 文件名、
- *      300MB 上限、LRU 清理），下次直接给本地 file:// 地址——签名过期也不怕。
+ *   5. 官方公开页（Phase 3 新增）：播放页（带第 1 集 vid）与详情页走不同
+ *      CDN 边缘；只有调用方给了 firstVid 才走（详情/预解析流程有分集数据）。
+ *   每一级都过严格匹配（剧名+季号+集数全等才采用），不匹配就继续降级。
+ *   任何一级都没拿到时返回空 cover + 一份排版卡 placeholder（见
+ *   cover-placeholder.js），调用方永远有东西可画，绝不留空白卡片。
  *
  * 78 集硬边：基础剧集（7637569673411709976）App 搜索只返回第 49 季（111 集），
  * 严格匹配必然拒绝；唯一可靠来源是按 series_id 的镜像详情页（实测 200、封面在
@@ -46,7 +50,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
+const { pathToFileURL, fileURLToPath } = require('node:url');
+const { placeholderFor } = require('./cover-placeholder');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 
@@ -70,6 +75,7 @@ const LOG_DIR_NAME = 'logs';
 const RETENTION_DAYS = 7;
 const URL_CACHE_FILE = 'covers.json';
 const BYTE_CACHE_DIR = 'covers';
+const MAX_URL_CACHE_ENTRIES = 2000; // covers.json 条数上限（Phase 3：写盘时清过期 + 超限丢最旧）
 
 // ---- 可配置（测试注入；生产走 Electron userData） ----
 let configuredUserDataDir = '';
@@ -85,6 +91,22 @@ const pendingDownloads = new Map();
 // 内存字节缓存索引：url -> localPath（只记最近用的，配合 LRU）
 const memoryByteIndex = new Map();
 let downloadSlots = IMAGE_DOWNLOAD_WORKERS;
+
+// ---- 埋点计数（Phase 3，内存态，重启清零；cover.stats 可读） ----
+// outcome：每次 getCover 的终态；routes：每级取源的尝试结果（与日志里的
+// attempts 同源）。failureRate = 新鲜解析（非缓存）里拿不到封面的占比。
+const outcomeCounts = { HIT_CACHE: 0, RESOLVED: 0, EMPTY: 0, EMPTY_CACHED: 0 };
+const routeCounts = {}; // route -> { ok, noMatch, error }
+
+function recordOutcome(outcome, attemptsList) {
+  if (Object.prototype.hasOwnProperty.call(outcomeCounts, outcome)) outcomeCounts[outcome] += 1;
+  for (const attempt of Array.isArray(attemptsList) ? attemptsList : []) {
+    const slot = (routeCounts[attempt.route] = routeCounts[attempt.route] || { ok: 0, noMatch: 0, error: 0 });
+    if (attempt.status === 'ok') slot.ok += 1;
+    else if (attempt.status === 'error') slot.error += 1;
+    else slot.noMatch += 1;
+  }
+}
 
 function configure({ userDataDir, enabled, fetchImage } = {}) {
   if (typeof userDataDir === 'string' && userDataDir.trim()) configuredUserDataDir = path.resolve(userDataDir.trim());
@@ -102,6 +124,8 @@ function resetConfiguration() {
   memoryByteIndex.clear();
   downloadSlots = IMAGE_DOWNLOAD_WORKERS;
   diskUrlCache = null;
+  for (const key of Object.keys(outcomeCounts)) outcomeCounts[key] = 0;
+  for (const key of Object.keys(routeCounts)) delete routeCounts[key];
 }
 
 function resolveUserDataDir() {
@@ -279,12 +303,29 @@ function saveDiskUrlCache() {
   if (!file) return false;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
+    pruneDiskUrlCache();
     const tmp = `${file}.tmp-${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(loadDiskUrlCache()), 'utf8');
     fs.renameSync(tmp, file);
     return true;
   } catch (_) {
     return false;
+  }
+}
+
+// 写盘时顺带清过期条目（Phase 3，审计小项）；仍超上限时丢最旧的。
+// 只清已过期（expiresAt <= now）的，不动有效条目；失败条目 15 秒过期，
+// 正常解析失败不会让文件无限长大。
+function pruneDiskUrlCache() {
+  const cache = loadDiskUrlCache();
+  const now = Date.now();
+  for (const key of Object.keys(cache.entries)) {
+    if (!cache.entries[key] || cache.entries[key].expiresAt <= now) delete cache.entries[key];
+  }
+  const keys = Object.keys(cache.entries);
+  if (keys.length > MAX_URL_CACHE_ENTRIES) {
+    keys.sort((a, b) => (cache.entries[a].fetchedAt || 0) - (cache.entries[b].fetchedAt || 0));
+    for (const key of keys.slice(0, keys.length - MAX_URL_CACHE_ENTRIES)) delete cache.entries[key];
   }
 }
 
@@ -432,11 +473,22 @@ function getCoverCacheStats() {
       } catch (_) {}
     }
   } catch (_) {}
+  // 失败率 = 新鲜解析（非缓存命中）里拿不到封面的占比；缓存命中不计入
+  // 分母（命中缓存说明之前已解析成功）。0 请求时为 0，不造假分母。
+  const fresh = outcomeCounts.RESOLVED + outcomeCounts.EMPTY;
+  const routes = {};
+  for (const [route, counts] of Object.entries(routeCounts)) routes[route] = { ...counts };
   return {
     urlEntries: Object.keys(loadDiskUrlCache().entries).length,
     byteFiles,
     byteBytes,
     byteCapBytes: BYTE_CACHE_MAX_BYTES,
+    requests: outcomeCounts.HIT_CACHE + outcomeCounts.RESOLVED + outcomeCounts.EMPTY + outcomeCounts.EMPTY_CACHED,
+    cacheHits: outcomeCounts.HIT_CACHE + outcomeCounts.EMPTY_CACHED,
+    resolved: outcomeCounts.RESOLVED,
+    empty: outcomeCounts.EMPTY,
+    failureRate: fresh ? outcomeCounts.EMPTY / fresh : 0,
+    routes,
   };
 }
 
@@ -632,6 +684,34 @@ async function resolveViaMirrorSearch(title, episodeCount, { searchHongguo, dead
   return null;
 }
 
+// 榜单/推荐流封面（Phase 3，调研 §6.3 第 3 级）：总榜第 1 页，严格匹配。
+// 只查第 1 页：榜单页本身有 10 秒单页超时，再翻页会把 getCover 的总耗时
+// 推过服务 60 秒动作超时；深季目标不在榜首时由后面的镜像搜索翻页兜底。
+async function resolveViaRanking(title, episodeCount, { browseRanking } = {}) {
+  const fetch = typeof browseRanking === 'function'
+    ? browseRanking
+    : (category, page) => require('./catalog').browseList({ category, page });
+  const response = await fetch('hot-drama', 1);
+  if (!response?.success) return null;
+  const cover = matchSearchCover(response?.results || [], { title, episodeCount });
+  return cover ? { cover, source: 'ranking' } : null;
+}
+
+// 官方公开页（Phase 3，调研 §6.3 第 5 级）：播放页（带第 1 集 vid）。
+// 与详情页（mirror-detail 那路）是同一份 seriesDetail，但播放页 URL 与
+// 详情页走不同 CDN 边缘，详情页整条挂时播放页可能还活着；只在调用方给了
+// firstVid 时走（详情/预解析流程有分集数据，剧库冷启动没有）。
+async function resolveViaPublicPage(seriesId, firstVid, { getPublicPlayerPage } = {}) {
+  const fetch = typeof getPublicPlayerPage === 'function'
+    ? getPublicPlayerPage
+    : (sid, vid) => require('./public-details').fetchPublicDetails(sid, vid);
+  const data = await fetch(String(seriesId), String(firstVid));
+  if (data?.success === false) throw new Error(data?.error || '公开页未返回封面');
+  const cover = toDisplayCover(data?.cover || '');
+  if (!isUsableCover(cover)) return null;
+  return { cover, source: 'public-page' };
+}
+
 // 并行取封面：返回第一个非空结果；全部为空才返回 null。
 // 某一路失败不影响其它路；仍在跑的路不被取消（成功结果进缓存供下次用）。
 async function firstNonEmpty(jobs) {
@@ -667,14 +747,19 @@ async function firstNonEmpty(jobs) {
  * @param {string[]} [options.excludeUrls] 已知加载失败的地址（图片 onError 记下来的）
  * @param {string} [options.storedCover] 注册表里记的存量封面地址（可为空；死地址也传，
  *   复活步骤只从它派生无签名模板，不会拿它当封面直接返回）
+ * @param {string} [options.firstVid] 第 1 集的 vid（详情/预解析流程有；公开页那级用）
  * @param {function} [options.searchApp] 注入的 App 搜索（测试用）
  * @param {function} [options.getPublicDetails] 注入的镜像详情页（测试用）
  * @param {function} [options.searchHongguo] 注入的镜像搜索（测试用）
- * @returns {Promise<{cover: string, localFile: string, source: string, fromCache: boolean}>}
+ * @param {function} [options.browseRanking] 注入的榜单（测试用）
+ * @param {function} [options.getPublicPlayerPage] 注入的公开页（测试用）
+ * @returns {Promise<{cover: string, localFile: string, source: string, fromCache: boolean,
+ *   placeholder: object}>}
  *   cover：可直接给 <img src> 的地址（本地 file:// 优先，否则远端 https；
- *   空字符串 = 没拿到，UI 显示占位图）；localFile：磁盘字节缓存路径（无则 ''）；
- *   source：'cache' | 'app-search' | 'mirror-detail' | 'stored-cover' | 'mirror-search' | ''；
- *   fromCache：是否命中磁盘 URL 缓存。
+ *   空字符串 = 没拿到，UI 显示 placeholder 排版卡，绝不空白）；localFile：磁盘字节缓存路径（无则 ''）；
+ *   source：'cache' | 'app-search' | 'mirror-detail' | 'stored-cover' | 'ranking' |
+ *   'mirror-search' | 'public-page' | ''；
+ *   fromCache：是否命中磁盘 URL 缓存；placeholder：排版卡数据（总有，见 cover-placeholder.js）。
  */
 async function getCover(seriesId, options = {}) {
   const requestId = crypto.randomUUID();
@@ -684,10 +769,13 @@ async function getCover(seriesId, options = {}) {
   const episodeCount = Number(options?.episodeCount) > 0 ? Math.trunc(Number(options.episodeCount)) : 0;
   const size = options?.size === 'large' ? 'large' : 'card';
   const storedCover = typeof options?.storedCover === 'string' ? options.storedCover.trim() : '';
+  const firstVid = /^\d{6,30}$/.test(String(options?.firstVid || '')) ? String(options.firstVid) : '';
+  const placeholder = placeholderFor({ title: title || sid, seriesId: sid });
   const excluded = new Set((Array.isArray(options?.excludeUrls) ? options.excludeUrls : [options?.excludeUrls])
     .filter((item) => typeof item === 'string' && item));
   const attempts = [];
   const log = (outcome, route, extra = {}) => {
+    recordOutcome(outcome, attempts);
     logCoverRequest({
       request_id: requestId,
       series_id: sid || null,
@@ -724,6 +812,7 @@ async function getCover(seriesId, options = {}) {
       localFile,
       source: source || '',
       fromCache: !!fromCache,
+      placeholder,
     };
     log(fromCache ? 'HIT_CACHE' : 'RESOLVED', source || 'none', { fromCache, responseBytes });
     return result;
@@ -736,7 +825,7 @@ async function getCover(seriesId, options = {}) {
     if (hit && hit.cover && !excluded.has(hit.cover)) return finish(hit.cover, 'cache', true);
     if (hit && !hit.cover) {
       log('EMPTY_CACHED', 'cache', { fromCache: true });
-      return { cover: '', localFile: '', source: '', fromCache: true };
+      return { cover: '', localFile: '', source: '', fromCache: true, placeholder };
     }
 
     // 2. 并行：App 标题搜索（快、可靠）+ 镜像详情页（按 series_id，15 秒封顶）。
@@ -797,10 +886,36 @@ async function getCover(seriesId, options = {}) {
       }
     }
 
+    // 4. 榜单/推荐流封面（Phase 3）：总榜第 1 页，严格匹配；不在榜首就继续降级。
+    //    顺序说明：调研 §6.3 列的是“榜单→镜像”，但这里把榜单放在镜像搜索
+    //    之后——镜像搜索是深季兜底的已验证主路（30 秒预算），榜单页单页
+    //    就要 10 秒超时；榜单在前会把镜像搜索推出服务 60 秒动作超时，
+    //    得不偿失。榜单与公开页是尾部 rung，前面的主路走完才轮到它们。
+    if (!resolved && title) {
+      const t0 = Date.now();
+      try {
+        resolved = await resolveViaRanking(title, episodeCount, { browseRanking: options?.browseRanking });
+        attempts.push({ route: 'ranking', status: resolved ? 'ok' : 'no-match', elapsed_ms: Date.now() - t0 });
+      } catch (error) {
+        attempts.push({ route: 'ranking', status: 'error', elapsed_ms: Date.now() - t0, error: error?.code || 'ERROR' });
+      }
+    }
+
+    // 5. 官方公开页（Phase 3）：播放页（带第 1 集 vid）；没给 firstVid 不走。
+    if (!resolved && /^\d{6,30}$/.test(sid) && firstVid) {
+      const t0 = Date.now();
+      try {
+        resolved = await resolveViaPublicPage(sid, firstVid, { getPublicPlayerPage: options?.getPublicPlayerPage });
+        attempts.push({ route: 'public-page', status: resolved ? 'ok' : 'no-match', elapsed_ms: Date.now() - t0 });
+      } catch (error) {
+        attempts.push({ route: 'public-page', status: 'error', elapsed_ms: Date.now() - t0, error: error?.code || 'ERROR' });
+      }
+    }
+
     if (!resolved) {
       writeUrlCache(key, { cover: '', source: '', fetchedAt: Date.now(), expiresAt: Date.now() + URL_FAILURE_TTL_MS });
       log('EMPTY', 'none');
-      return { cover: '', localFile: '', source: '', fromCache: false };
+      return { cover: '', localFile: '', source: '', fromCache: false, placeholder };
     }
     // 排除已知死地址：详情页又给了同一条时换边再试，两边都死过才认输。
     let cover = resolved.cover;
@@ -811,7 +926,7 @@ async function getCover(seriesId, options = {}) {
       } else {
         writeUrlCache(key, { cover: '', source: '', fetchedAt: Date.now(), expiresAt: Date.now() + URL_FAILURE_TTL_MS });
         log('EMPTY', resolved.source);
-        return { cover: '', localFile: '', source: '', fromCache: false };
+        return { cover: '', localFile: '', source: '', fromCache: false, placeholder };
       }
     }
     writeUrlCache(key, { cover, source: resolved.source, fetchedAt: Date.now(), expiresAt: Date.now() + URL_CACHE_TTL_MS });
@@ -822,16 +937,72 @@ async function getCover(seriesId, options = {}) {
   finally { if (pendingCovers.get(key) === job) pendingCovers.delete(key); }
 }
 
+// file:// 地址反查回源 https 地址（Phase 3，审计小项）。
+// 字节缓存文件名是 SHA1(源 URL)，不可逆；反查分两路：
+//   1. 内存索引 memoryByteIndex（url -> localPath），最近用过的都在；
+//   2. 磁盘 URL 缓存里的每个已记地址：算它各候选 URL 的 SHA1，看 covers/
+//      里有没有同名文件。找不到时返回 ''（调用方再按文件本身处理）。
+function reverseLookupFileUrl(fileUrl) {
+  let localPath = '';
+  try { localPath = fileURLToPath(fileUrl); } catch (_) { return ''; }
+  if (!localPath) return '';
+  const target = path.resolve(localPath);
+  for (const [candidate, cached] of memoryByteIndex) {
+    if (path.resolve(cached) === target) return candidate;
+  }
+  let names = [];
+  try { names = fs.readdirSync(byteCacheDir()); } catch (_) { return ''; }
+  if (!names.length) return '';
+  const entries = loadDiskUrlCache().entries;
+  for (const key of Object.keys(entries)) {
+    const cover = entries[key]?.cover;
+    if (!cover) continue;
+    for (const candidate of coverCandidates(cover)) {
+      const sum = crypto.createHash('sha1').update(candidate).digest('hex');
+      const hit = names.find((name) => name.startsWith(`${sum}.`));
+      if (hit && path.resolve(path.join(byteCacheDir(), hit)) === target) return candidate;
+    }
+  }
+  return '';
+}
+
 // 渲染层图片 onError 回调用：把一条死地址逐出，下次重新解析（不拿缓存里的死地址）。
+// Phase 3：file:// 地址先反查回源 https 再逐出；反查不到时直接删该文件本身
+//（调用方既已判定它死了），并照常逐出本 series 的 URL 缓存条目。
 function evictCover(seriesId, url, options = {}) {
   const sid = String(seriesId || '');
   const title = String(options?.title || '').trim();
   const episodeCount = Number(options?.episodeCount) > 0 ? Math.trunc(Number(options.episodeCount)) : 0;
   const key = cacheKeyFor(sid, title, episodeCount);
+  let targetUrl = typeof url === 'string' ? url : '';
+  let evictedFile = '';
+  if (targetUrl.startsWith('file://')) {
+    const source = reverseLookupFileUrl(targetUrl);
+    if (source) {
+      targetUrl = source;
+    } else {
+      // 反查不到：文件本身就是死的，直接删；URL 缓存按 key 逐出（见下）。
+      try {
+        evictedFile = fileURLToPath(targetUrl);
+        fs.unlinkSync(evictedFile);
+      } catch (_) { evictedFile = ''; }
+      targetUrl = '';
+    }
+  }
   const hit = readUrlCache(key);
-  if (hit && (!url || hit.cover === url)) deleteUrlCache(key);
-  if (typeof url === 'string' && url) {
-    for (const candidate of coverCandidates(url)) {
+  // 反查回来的可能是尺寸改写后的变体（sizedCoverUrl），与原 cover 比对时
+  // 用候选链判等，不只比字符串相等。
+  const coversHit = (entryCover) => entryCover === targetUrl
+    || (targetUrl && coverCandidates(entryCover).includes(targetUrl));
+  if (hit && (!targetUrl || coversHit(hit.cover))) deleteUrlCache(key);
+  if (!hit && targetUrl) {
+    // key 没对上（调用方没传全 title/集数）时按地址扫一遍磁盘缓存。
+    for (const k of Object.keys(loadDiskUrlCache().entries)) {
+      if (coversHit(loadDiskUrlCache().entries[k]?.cover)) { deleteUrlCache(k); break; }
+    }
+  }
+  if (targetUrl) {
+    for (const candidate of coverCandidates(targetUrl)) {
       const local = readByteCache(candidate);
       if (local) {
         try { fs.unlinkSync(local); } catch (_) {}
@@ -850,7 +1021,8 @@ function evictCover(seriesId, url, options = {}) {
     from_cache: false,
     response_bytes: 0,
     attempts: [],
-    evicted_url: loggableUrl(url || ''),
+    evicted_url: loggableUrl(targetUrl || ''),
+    ...(evictedFile ? { evicted_file: true } : {}),
   });
 }
 
@@ -862,6 +1034,9 @@ module.exports = {
   configure,
   resetConfiguration,
   resolveUserDataDir,
+  coverCacheKey: cacheKeyFor,
+  placeholderFor,
+  reverseLookupFileUrl,
   // 纯函数（测试与交叉核对用）：
   parseSeasonNumber,
   seasonlessTitle,
@@ -879,6 +1054,8 @@ module.exports = {
   resolveViaAppSearch,
   resolveViaMirrorDetail,
   resolveViaMirrorSearch,
+  resolveViaRanking,
+  resolveViaPublicPage,
   reviveStoredCover,
   downloadCoverBytes,
   logCoverRequest,
@@ -886,4 +1063,5 @@ module.exports = {
   URL_CACHE_TTL_MS,
   URL_FAILURE_TTL_MS,
   BYTE_CACHE_MAX_BYTES,
+  MAX_URL_CACHE_ENTRIES,
 };

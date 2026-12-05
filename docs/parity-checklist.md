@@ -52,13 +52,13 @@
 
 | # | 能力 | 状态 | 证据 / 备注 |
 |---|------|------|-------------|
-| 3.1 | 多源降级（详情 → 搜索 → 榜单 → 镜像 → 公开页） | ✅ 已有 | `cover-resolver.js` |
+| 3.1 | 多源降级（详情 → 搜索 → 榜单 → 镜像 → 公开页） | ✅ 已有 | `cover-resolver.js`：磁盘缓存 → App 搜索 ∥ 镜像详情页 → 存量复活 → 镜像搜索 → 总榜 → 公开页（播放页，须 `firstVid`）；每级严格匹配，每级回落均有测试覆盖。顺序说明：榜单放在镜像搜索之后（榜单页单页 10 秒超时，排前面会把深季主路推出 60 秒动作超时） |
 | 3.2 | 严格匹配（标题 + 季 + 集）绝不放宽 | ✅ 已有 | `cover-resolver.js` |
 | 3.3 | 磁盘 / 内存双层缓存（键用 `series_id`） | ✅ 已有 | `cover-resolver.js` |
 | 3.4 | URL 归一化（Chromium 可显示地址） | ✅ 已有 | `cover-resolver.js` |
-| 3.5 | 预解析（详情页打开即整部预解析） | 🟡 部分 | 解析函数在；触发点属 UI / 服务层，待接 |
-| 3.6 | 分级占位永不空白 | 🟡 部分 | 占位规则在 `cover-resolver.js`；UI 骨架屏待补 |
-| 3.7 | 失败率埋点 + 验收（100 张卡片冷启动零空白、错图率 0） | 🟡 部分 | `logCoverRequest` 在；埋点汇总与验收测试待补 |
+| 3.5 | 预解析（详情页打开即整部预解析） | ✅ 已有 | Phase 3 已接：`cover.prefetch` 真实动作（`service.js`）+ `src/core/cover-prefetch.js` 队列（新剧插最前面、第 1 集先解析、去重、3 路并发、上限 500）；`seasons` 参数接其它季，`prefetchNextSeason` 复用 `catalog.nextSeason` 同一套找季逻辑（`findNextSeasonFor`），不重复造轮子 |
+| 3.6 | 分级占位永不空白 | 🟡 部分 | 排版卡数据在 `cover-placeholder.js`（确定性取色纯函数），`getCover` 每次返回都带 `placeholder`（有图时供淡入垫底、无图时即兜底）；骨架屏（加载态）属 UI 层，待 UI phase 落 |
+| 3.7 | 失败率埋点 + 验收（100 张卡片冷启动零空白、错图率 0） | ✅ 已有 | `cover.stats` 含 `requests/cacheHits/resolved/empty/failureRate/routes` + `prefetch` 队列状态；冷启动验收测试 `src/core/cover-coldstart.test.cjs`（mock 取源 100 卡：空白 0、错图 0，各源 60/10/10/10/10）；真机验证仍待定 |
 
 ## 4. 弹幕
 
@@ -122,7 +122,7 @@ Phase 0 只实现 `core.ping` 与 `cover.resolve` 两个动作验证通路，其
 | 命名空间 | 对应清单 | Phase 0 状态 |
 |----------|----------|--------------|
 | `core.*` | 服务本身 | `core.ping` ✅ |
-| `cover.*` | §3 封面 | `cover.resolve` ✅（纯函数部分）；`cover.prefetch`、`cover.stats` 待补 |
+| `cover.*` | §3 封面 | `cover.resolve` ✅（纯函数部分）；`cover.prefetch` ✅（Phase 3 真实动作）、`cover.stats` ✅（Phase 3，含失败率与预解析状态） |
 | `stream.*` | §1 取流 | `stream.resolve` / `stream.routes` ✅（Phase 2） |
 | `search.*` / `catalog.*` | §2 内容 | `catalog.nextSeason` ✅（Phase 2）；其余待补 |
 | `library.*` | §2 历史 / 收藏 / 续播 | 待补 |
@@ -136,4 +136,4 @@ Phase 0 只实现 `core.ping` 与 `cover.resolve` 两个动作验证通路，其
 ## 统计
 
 - 条目总数：62（取流 15、内容 11、封面 7、弹幕 4、下载 7、播放 8、壳层 6、可观测 4）
-- ✅ 已有：14　🟡 部分：17　⏳ 待补：31
+- ✅ 已有：16　🟡 部分：15　⏳ 待补：31

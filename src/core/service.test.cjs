@@ -81,7 +81,7 @@ test('未知动作返回 { ok:false } 且不抛', async (t) => {
 
 test('占位动作返回 not implemented，不提前实现业务', async (t) => {
   freshService(t);
-  for (const action of ['cover.prefetch', 'search.query', 'catalog.home',
+  for (const action of ['search.query', 'catalog.home',
     'library.history', 'account.status', 'danmaku.fetch', 'download.create',
     'shell.bossKey', 'observability.selfCheck']) {
     const r = await service.call(action, {});
@@ -474,4 +474,86 @@ test('catalog.nextSeason：找到下一季给第 1 集；找不到返回 found:f
   assert.equal(missing.result.found, false, '找不到下一季时停在季末，别乱跳');
   const bad = await service.call('catalog.nextSeason', { seriesId: 'abc', seriesTitle: '某某剧第2季' });
   assert.equal(bad.ok, false);
+});
+
+// ---------------------------------------------------------------- Phase 3 接线：cover.prefetch / cover.stats / placeholder
+const coverPrefetch = require('./cover-prefetch');
+
+test('cover.prefetch：详情页打开即入队，后台解析，立即返回不阻塞', async (t) => {
+  freshService(t);
+  const seen = [];
+  coverPrefetch.configure({
+    resolveCover: async (job) => {
+      seen.push(job.seriesId);
+      return { cover: `https://example.com/${job.seriesId}.jpeg`, source: 'test', fromCache: false };
+    },
+  });
+  t.after(() => coverPrefetch.__resetForTests());
+  const r = await service.call('cover.prefetch', { seriesId: '100001', title: '某某剧第2季', episodeCount: 50 });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.enqueued, 1);
+  assert.equal(r.result.nextSeason.found, false);
+  assert.equal(await coverPrefetch.waitForIdle(5000), true);
+  assert.deepEqual(seen, ['100001']);
+  assert.equal(coverPrefetch.getState().resolved, 1);
+});
+
+test('cover.prefetch：seasons 跟在主剧后面；prefetchNextSeason 复用找季逻辑', async (t) => {
+  freshService(t);
+  coverPrefetch.configure({ resolveCover: async () => ({ cover: 'https://example.com/x.jpeg' }) });
+  t.after(() => coverPrefetch.__resetForTests());
+  service.__setSeasonSearchForTests(async (keyword) => {
+    if (keyword === '某某剧') {
+      return { success: true, results: [
+        { series_id: '100001', series_title: '某某剧第2季' },
+        { series_id: '100002', series_title: '某某剧第3季' },
+      ] };
+    }
+    return { success: true, results: [] };
+  });
+  t.after(() => service.__setSeasonSearchForTests(null));
+  const r = await service.call('cover.prefetch', {
+    seriesId: '100001', title: '某某剧第2季', episodeCount: 50,
+    seasons: [{ seriesId: '100003', title: '某某剧第4季', episodeCount: 48 }],
+    prefetchNextSeason: true,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.nextSeason.found, true);
+  assert.equal(r.result.nextSeason.nextSeriesId, '100002');
+  assert.equal(await coverPrefetch.waitForIdle(5000), true);
+  assert.equal(coverPrefetch.getState().done, 3, '主剧 + seasons 里 1 季 + 下一季 = 3 个 job');
+});
+
+test('cover.prefetch：seriesId 与 title 都没有时返回 {ok:false}', async (t) => {
+  freshService(t);
+  const r = await service.call('cover.prefetch', {});
+  assert.equal(r.ok, false);
+  assert.match(r.error, /至少给一个/);
+});
+
+test('cover.stats 含失败率埋点与预解析队列状态', async (t) => {
+  freshService(t);
+  const r = await service.call('cover.stats');
+  assert.equal(r.ok, true);
+  assert.equal(typeof r.result.failureRate, 'number');
+  assert.equal(typeof r.result.requests, 'number');
+  assert.equal(typeof r.result.resolved, 'number');
+  assert.equal(typeof r.result.empty, 'number');
+  assert.ok(r.result.prefetch && Array.isArray(r.result.prefetch.queued));
+  assert.equal(typeof r.result.prefetch.done, 'number');
+});
+
+test('cover.resolve 返回结果总带排版卡 placeholder', async (t) => {
+  const { dir } = freshService(t);
+  coverResolver.configure({
+    userDataDir: dir,
+    fetchImage: async () => fakeJpegBytes(),
+  });
+  const r = await service.call('cover.resolve', {
+    seriesId: 'test-series',
+    storedCover: 'https://p3-novel.byteimg.com/novel-pic/abc123~tplv-noop.jpeg',
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.placeholder.tier, 'typography');
+  assert.equal(r.result.placeholder.title, 'test-series');
 });

@@ -135,9 +135,9 @@ Windows 版 `librempeg.exe`，不造假文件占位。若以后走了①，打�
 | ⏳ | `getDefaultSettings` 补 `show_danmaku_controls: true` | 设置/UI phase |
 | ⏳ | `streaming_enabled` 默认 true 但设置页无开关（确认常开是产品决定就删键） | 设置 phase |
 | ⏳ | `app_updates_enabled` 死键处理 | 设置 phase |
-| ⏳ | `cover-resolver.js:826-849`：`evictCover` 对 `file://` 地址无效（先反查回源 https 再逐出） | 封面 phase |
-| ⏳ | `covers.json` 磁盘 URL 缓存无上限（写盘时顺带清过期条目） | 封面 phase |
-| ⏳ | `coverImageModel.mjs` 两个 Map 无上限（加条数上限） | 封面/UI phase（新项目渲染层模型重建时再落；duanju-zero 旧壳坐标） |
+| ✅ | `cover-resolver.js:826-849`：`evictCover` 对 `file://` 地址无效（先反查回源 https 再逐出） | 封面 phase（Phase 3 已修）：`reverseLookupFileUrl` 先查内存索引、再按磁盘 URL 缓存各候选地址的 SHA1 扫 `covers/` 反查；反查不到时直接删文件本身；URL 缓存逐出时用候选链判等（尺寸改写变体也认）。测试：`cover-resolver.test.cjs` 两项（file:// 逐出后重解析、反查不到删文件不抛错） |
+| ✅ | `covers.json` 磁盘 URL 缓存无上限（写盘时顺带清过期条目） | 封面 phase（Phase 3 已修）：`saveDiskUrlCache` 写盘时 `pruneDiskUrlCache` 清过期条目；另加 `MAX_URL_CACHE_ENTRIES = 2000`，超限丢最旧。测试：`cover-resolver.test.cjs`（过期清掉 + 2005 条写盘后剩 2000 条、最旧的被丢） |
+| ✅ 引擎侧 / ⏳ 渲染层 | `coverImageModel.mjs` 两个 Map 无上限（加条数上限） | 封面/UI phase：引擎侧已确认有上限——`memoryUrlCache` 与 `memoryByteIndex` 均 360 条（写时删最旧），Phase 3 复核；`pendingCovers` / `pendingDownloads` 是进行中去重表（非缓存），由调用方并发与预解析 3 路并发自然封顶，不另加会破坏去重的上限。渲染层模型（`coverImageModel.mjs`）在新项目不存在（duanju-zero 旧壳坐标），重建渲染层时再加条数上限，留给 UI phase |
 | ⏳ | `App.jsx:88`：`getAppInfo()` 补 `.catch` | UI phase（duanju-zero 旧壳坐标；新项目占位 App 的 `core.ping` 调用已有 `.catch`） |
 
 ## 测试 artifact，不用修产品

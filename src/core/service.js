@@ -9,6 +9,8 @@
 //     先注册占位，返回 { ok:false, error: 'not implemented: <action>' }，不提前实现业务；
 //     Phase 2 已接线：stream.resolve / stream.routes / playback.prepare /
 //     playback.prefetch / playback.quality / catalog.nextSeason。
+//     Phase 3 已接线：cover.prefetch（详情页打开即整部剧入预解析队列，
+//     真实动作）/ cover.stats（含失败率埋点与预解析队列状态）。
 //   - 单个动作失败（抛错/超时/参数非法）只返回 { ok:false }，不拖垮服务；
 //   - 协议 profile（protocol-profile.js）只含协议数据（端点、字段表、超时、重试），
 //     不含开关与指令；启动加载随包基线并 Ed25519 强制验签，远端覆盖默认关闭。
@@ -20,6 +22,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const coverResolver = require('./cover-resolver');
+const coverPrefetch = require('./cover-prefetch');
 const profile = require('./protocol-profile');
 const requestLog = require('./app-request-log');
 const routeHealth = require('./route-health');
@@ -360,6 +363,18 @@ async function defaultSeasonSearch(keyword, { deadline } = {}) {
   }
 }
 
+// 按季关联找下一季（catalog.nextSeason 与 cover.prefetch 共用，不重复造轮子）。
+// 找到 → findNextSeason 的原样结果；找不到 → { found:false }。
+async function findNextSeasonFor(seriesId, seriesTitle, localCandidates = [], deadline) {
+  const search = seasonSearchFn || defaultSeasonSearch;
+  return seriesSearch.findNextSeason(
+    { series_id: seriesId, series_title: seriesTitle },
+    localCandidates,
+    search,
+    { deadline: Number(deadline) > 0 ? Number(deadline) : Date.now() + 15000 },
+  );
+}
+
 // ---- 服务生命周期 ----
 //
 // init：加载 profile 基线（Ed25519 验签在 protocol-profile.init/loadBaseline 内做；
@@ -424,6 +439,7 @@ function __resetForTests() {
   lastRemoteCheck = null;
   profile.__resetForTests();
   coverResolver.resetConfiguration();
+  coverPrefetch.__resetForTests();
   requestLog.resetConfiguration();
   streamResolver.__resetForTests();
   preparedStreams.clear();
@@ -465,13 +481,7 @@ register('catalog.nextSeason', async (params = {}) => {
   if (!seriesTitle.trim()) throw new Error('剧名不能为空');
   const localCandidates = Array.isArray(params.localCandidates) ? params.localCandidates : [];
   const deadline = Number(params.deadline) > 0 ? Number(params.deadline) : Date.now() + 15000;
-  const search = seasonSearchFn || defaultSeasonSearch;
-  return seriesSearch.findNextSeason(
-    { series_id: seriesId, series_title: seriesTitle },
-    localCandidates,
-    search,
-    { deadline },
-  );
+  return findNextSeasonFor(seriesId, seriesTitle, localCandidates, deadline);
 });
 
 // playback.prepare：取流 + 建流式计划（主路径）；流式建不起来时返回
@@ -553,11 +563,62 @@ register('cover.resolve', async (params = {}) => {
     episodeCount: Number(params.episodeCount) > 0 ? Math.trunc(Number(params.episodeCount)) : 0,
     size: params.size === 'large' ? 'large' : 'card',
     storedCover: typeof params.storedCover === 'string' ? params.storedCover : '',
+    firstVid: typeof params.firstVid === 'string' ? params.firstVid : '',
     excludeUrls: params.excludeUrls,
   });
 });
 
-register('cover.stats', () => coverResolver.getCoverCacheStats());
+// cover.prefetch：详情页打开即把整部剧加进预解析队列（真实动作，Phase 3）。
+// 入队立即返回，不阻塞调用方；队列后台 3 路并发消化（见 cover-prefetch.js）。
+// params：{ seriesId, title, episodeCount?, storedCover?, firstVid?,
+//   seasons?: [{ seriesId, title, episodeCount?, storedCover?, firstVid? }],
+//   prefetchNextSeason?: boolean }。
+// seasons 是调用方已知的其它季（如下一季）；prefetchNextSeason=true 时
+// 另用 catalog.nextSeason 同一套找季逻辑（findNextSeasonFor）现找下一季
+// 一并入队，找不到不报错、只记 nextSeason:{found:false}。
+register('cover.prefetch', async (params = {}) => {
+  const seriesId = typeof params.seriesId === 'string' ? params.seriesId : '';
+  const title = typeof params.title === 'string' ? params.title : '';
+  if (!seriesId && !title.trim()) throw new Error('剧集编号与剧名至少给一个');
+  const episodeCount = Number(params.episodeCount) > 0 ? Math.trunc(Number(params.episodeCount)) : 0;
+  const seasons = (Array.isArray(params.seasons) ? params.seasons : []).map((season) => ({
+    seriesId: typeof season?.seriesId === 'string' ? season.seriesId : '',
+    title: typeof season?.title === 'string' ? season.title : '',
+    episodeCount: Number(season?.episodeCount) > 0 ? Math.trunc(Number(season.episodeCount)) : 0,
+    storedCover: typeof season?.storedCover === 'string' ? season.storedCover : '',
+    firstVid: typeof season?.firstVid === 'string' ? season.firstVid : '',
+  }));
+  const enqueued = coverPrefetch.enqueueSeriesWithSeasons(
+    {
+      seriesId,
+      title,
+      episodeCount,
+      storedCover: typeof params.storedCover === 'string' ? params.storedCover : '',
+      firstVid: typeof params.firstVid === 'string' ? params.firstVid : '',
+    },
+    seasons,
+  );
+  let nextSeason = { found: false };
+  if (params.prefetchNextSeason === true && /^\d{1,30}$/.test(seriesId) && title.trim()) {
+    try {
+      const found = await findNextSeasonFor(seriesId, title, [], Date.now() + 15000);
+      if (found && found.found) {
+        coverPrefetch.enqueue({
+          seriesId: found.nextSeriesId,
+          title: found.nextTitle || '',
+          episodeCount: 0,
+        }, { front: false });
+        nextSeason = { found: true, nextSeriesId: found.nextSeriesId, nextTitle: found.nextTitle || '' };
+      }
+    } catch (_) { /* 下一季找不着不影响本次预取 */ }
+  }
+  return { enqueued: enqueued.enqueued, queue: coverPrefetch.getState(), nextSeason };
+});
+
+register('cover.stats', () => ({
+  ...coverResolver.getCoverCacheStats(),
+  prefetch: coverPrefetch.getStats(),
+}));
 
 // observability.log：当日 [AppRequest] 诊断日志汇总（只含计数与最后失败 outcome，
 // 不含 Cookie/签名/响应正文/URL query——隐私边界在 app-request-log.js 内保证）。
@@ -582,8 +643,6 @@ register('observability.health', () => {
 });
 
 // ---- 占位动作（§9 命名空间齐全，业务留给对应 phase；只注册、不实现） ----
-
-registerPlaceholder('cover.prefetch');
 
 registerPlaceholder('search.query');
 registerPlaceholder('search.suggest');
