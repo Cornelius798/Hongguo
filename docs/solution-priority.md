@@ -40,6 +40,20 @@ Phase 0 只做脚手架 + 引擎底子 + 构建基线，不做任何逆向，也
 | `docs/parity-checklist.md` 清单来源 | 3 搜 | 调研报告 70 个项目筛出的最优组合；清单只列、不实现 |
 | 逆向 | — | Phase 0 不做。`video_model/v1/` 主通道、unidbg 签名双轨等逆向工作留待后续 phase，按本文件顺序走 |
 
+## Phase 1 每个关键模块走了哪一级
+
+Phase 1 只做核心服务成型 + 协议 profile 接线 + IPC 桥 + 主进程异常处理，
+不做取流/签名/播放/封面/弹幕/下载/UI，不做任何逆向。
+
+| 模块 | 级别 | 说明 |
+|------|------|------|
+| 核心服务 Action + JSON 驱动成型（统一入口/注册表/超时/脱敏/占位） | 1 借鉴 + 2 融合 | 借鉴 lvguo-core 分层思路（自己实现，不链接其代码）；融合 duanju-zero 自有引擎作动作实现底子 |
+| 协议 profile 系统（随包基线 + Ed25519 强制验签 + 远端覆盖配置项默认关闭） | 2 融合 | duanju-zero 自有、已验证的 `protocol-profile.js`，只接线不改逻辑；远端拉取代码写在服务层，不进 profile 模块（其红线要求） |
+| IPC 桥（`core:call` 单通道 + 白名单 + 参数/错误脱敏） | 1 借鉴 | duanju-zero 旧壳 `createIpcBoundary` 的思路自己实现，不抄代码；新薄壳只留一个通道 |
+| 主进程全局异常处理（日志 + 弹框 + 退出）与 preload platform | 1 借鉴 | 3.0.2 审计结论的直接落地；`syncMainWindowScale` / `get-app-info` 动态 import 两项在新薄壳无对应逻辑，不生造 |
+| `cover.resolve` 接完整 cover-resolver、`observability.*` 接诊断日志与路由健康 | 2 融合 | 同批复制的 duanju-zero 自有模块，只接线、不改逻辑 |
+| 逆向 | — | Phase 1 不做 |
+
 ## 后续 phase 的用法
 
 每个模块定方案时，先在 `docs/parity-checklist.md` 里找到对应条目，再按本文件四级顺序定：

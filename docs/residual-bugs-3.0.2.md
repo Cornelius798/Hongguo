@@ -1,0 +1,131 @@
+# duanju-zero 3.0.2 残留 bug 审计清单
+
+来源：2026-12-05 21:43 三路并行只读审计（未改文件），结论是真 bug。
+背景：duanju-zero 3.0.2 的引擎已原样搬进新项目 `src/core/`，所以下面这些 bug
+也一起搬过来了。本文件只记录、不修；每项标注归属 phase，修的时候按归属 phase
+认领，不要提前跨 phase 动手。
+
+状态标记：✅ 已修（写清在哪修的）　⏳ 待修（留给归属 phase）
+
+## Phase 1 已修（2026-12-05，主进程薄壳范围）
+
+| # | 问题 | 修法与落点 |
+|---|------|-----------|
+| ✅ P1-1 | 主进程没有任何未捕获异常处理，偶发抛错直接静默退出、不留报错 | `main.js` 顶层加 `process.on('uncaughtException' / 'unhandledRejection')`：写崩溃日志文件（user-data/logs/crash-YYYY-MM-DD.log，app 未就绪时退到系统临时目录）+ `dialog.showErrorBox` 后再退出；处理函数防重入。`createWindow()` 里 `loadFile`/`loadURL` 加 `.catch`：记日志 + 弹框 + 退出，不留空白窗口 |
+| ✅ P1-2 | preload 没暴露 platform，`window.electronAPI.platform` 永远 undefined | `preload.js` 的 `hongguoCore` 补 `platform: process.platform`；占位 App 启动时自动调一次 `core.ping` 验证通路并显示 platform |
+
+以下两项在审计原文里与上面两项并列，但在新薄壳里没有对应逻辑，故无处理点，
+不是漏修：
+
+- `syncMainWindowScale()` 调 `getCurrentSettings()` 放进 try：新薄壳 `main.js` 里
+  没有 `syncMainWindowScale` / `getCurrentSettings` 对应逻辑（duanju-zero 旧壳才有）。
+- `get-app-info` 不用动态 `import()` 加载 asar 内 `.mjs`：新薄壳没有 get-app-info
+  路、没有 `.mjs` 文件、没有动态 `import()`；后续如需应用信息，走 `core.*`
+  动作经 IPC 取，不在 preload 里动态 import。
+
+## bytevc2 最先修（Phase 2 取流/播放）
+
+⏳ 发版里没有解码 bytevc2 用的 `librempeg.exe`（只有 ffmpeg/ffprobe，LICENSE
+打进去了、二进制没打进去），取到 bytevc2 流（1080p/4K 行常见）时抛
+`LOCAL_MEDIA_TOOL_ERROR` 且列为 terminal 错误、不重试不换候选，一次即死。
+这不是 3.0.x 回归（2.0.7 里也有），是旧坑。
+
+修法二选一：
+
+1. 真把 `librempeg.exe` 编出来打进包：跑 `build-librempeg-source.sh`，打包脚本
+   校验 `resources/bin/librempeg.exe` 存在、缺失即构建失败；
+2. 没 librempeg 时把 bytevc2 候选降级/过滤掉（`filterCodecCandidates` 里
+   `isCodecPlayable('bytevc2')` 改为依赖 librempeg 是否存在）。
+
+相关位置（duanju-zero 3.0.2 坐标）：`main.js:2365-2368`、`:2326-2360`、`:1155`、
+`:4067`、`:3671-3675`；`hongguo.js:975-989`；`codec-capability.js:60-65`；
+`scripts/setup-ffmpeg.js:26-30`。
+
+注意：沙盒里无法验证当前热门剧 bytevc2 命中率，需真机确认，不用现在追问用户。
+
+## 设置保存被代理锁死（设置 phase）
+
+⏳ `saveSettings` 先对整份设置做 `validateProxyDraft` + 15 秒代理重应用，任一步
+失败就抛错不落盘——改一个无关设置也会被存量非法代理配置卡住。
+
+修法：只在代理相关键真的变了才跑校验/应用；或把代理校验失败降级为只警告、
+不阻塞其他键落盘。
+
+## 播放器耗尽标记按集不按档（UI/播放器 phase）
+
+⏳ `Player.jsx` 的 `tryAutoCompat` 一进函数先查
+`autoCompatExhaustedRef.current === episodeKey`，命中直接 `setDecodeFailed(true)`
+返回，不再尝试 `reconnectOnce()` 降档；耗尽标记只在切集/重试/手动切画质/
+手动“转码后播放”四处清零，降档走的 `reconnectOnce() → startOnlinePlay(qualityIndex+1)`
+全程不清零。
+
+后果：1080p 转码两次后标记耗尽 → 降到 720p 成功 → 下一次解码错误即撞上耗尽标记
+永久卡死，永远到不了 auto 档（测试已复现：自动画质下连续 18 次解码错误，
+期望 `1080p→720p→auto`，实际卡在 `['1080p','720p']`）。
+
+修法：改产品代码不改测试。
+
+1. 在 `reconnectOnce` 的画质递进分支里，确认要降档时先把
+   `autoCompatExhaustedRef.current` 置空再 `startOnlinePlay(..., next)`；或
+2. 把耗尽标记的 key 改成按档记（含当前 `playbackQuality`）。
+
+关键约束：只允许档位变化时清零，绝不能在每次 `startOnlinePlay` / `resetPlayback`
+里无条件清——否则复活无限转码循环。修完必须全量重跑 `check-player-*.cjs`。
+
+## 流式缓存记账 + 无 Range 整分配（Phase 2/播放 phase）
+
+⏳ 两处：
+
+- `main.js:3765`：`entry.size = plan.size`——流式条目只占内存一个 moov + 64KB
+  探针，却按完整文件大小计入 300MB 在线缓存预算。
+- `streaming-playback.js:145-180`：`serveRange` 无 Range 时
+  `readRange(plan, 0, total)`；`stream-decrypt-proxy.js:837`：
+  `Buffer.alloc(clampedEnd - start)`——无 Range 的 GET 一次性分配整集内存，上限 1GB。
+
+修法：流式条目记账改记实际内存占用（或 size 与 memoryBytes 分开）；
+`serveRange` 无 Range 时改为流式响应/分片拼，不要整分配。
+
+## 小项（各归属 phase）
+
+| # | 问题 | 归属 |
+|---|------|------|
+| ⏳ | `main.js:4225`：`prepare-online-play` 返回的 `streaming` 字段是反的（`streaming: !!entry.playInfo` 应为 `!!entry.streamingPlan`） | 播放 phase |
+| ⏳ | profile 引擎已完整但运行时没接线——要么等发布位置定后再接线，要么先把设置页“协议 profile 检查”文案改成“动态取源包状态” | 说明：新项目 Phase 1 已把 profile 接线做完（`service.init` 加载随包基线 + Ed25519 验签，`core.profile` 可查状态）；只剩设置页文案那半句，留给 UI phase |
+| ⏳ | `getDefaultSettings` 补 `show_danmaku_controls: true` | 设置/UI phase |
+| ⏳ | `streaming_enabled` 默认 true 但设置页无开关（确认常开是产品决定就删键） | 设置 phase |
+| ⏳ | `app_updates_enabled` 死键处理 | 设置 phase |
+| ⏳ | `cover-resolver.js:826-849`：`evictCover` 对 `file://` 地址无效（先反查回源 https 再逐出） | 封面 phase |
+| ⏳ | `covers.json` 磁盘 URL 缓存无上限（写盘时顺带清过期条目） | 封面 phase |
+| ⏳ | `coverImageModel.mjs` 两个 Map 无上限（加条数上限） | 封面/UI phase（新项目渲染层模型重建时再落；duanju-zero 旧壳坐标） |
+| ⏳ | `App.jsx:88`：`getAppInfo()` 补 `.catch` | UI phase（duanju-zero 旧壳坐标；新项目占位 App 的 `core.ping` 调用已有 `.catch`） |
+
+## 测试 artifact，不用修产品
+
+- `check-redirect-security` 与 `check-web-media-guard` 在沙盒里失败是代理/DNS
+  artifact（`NODE_USE_ENV_PROXY=0` 即全过），产品代码不用动；想让沙盒里变绿只改测试侧。
+- `check-player-online-quality` 那 2 项失败是真 bug（就是上面“播放器耗尽标记按集
+  不按档”那项），修产品代码、不改测试。
+
+## CI 原则（用户 2026-12-05 21:51 定，针对之前发版总是 Actions 报错）
+
+背景：duanju-zero 每次推库都触发两路 failing Test run（`test.yml`），发两封
+失败邮件，原因是 `check-player-online-quality` 一直失败——审计已确认这是真 bug
+（播放器耗尽标记那项），不是测试本身的问题。
+
+- 新项目现在还没有 `.github/workflows/`，推库暂时不会触发 Actions。
+- Phase 1 不加任何 workflow，也别照搬旧库那堆 workflow（`docker.yml`、
+  `release-*.yml`、`upload-*.yml`、`frozen-*.yml` 那些都不适用新项目）。
+- 新项目的 CI 要精简、要能变绿：第 3 项（耗尽标记）修完后，
+  `check-player-online-quality` 应该能过；接线时确认 `npm test` 全量在新项目里
+  是绿的，再决定要不要放一个最小的 `test.yml` 进去。
+- 如果 CI 一时半会儿变不绿，宁可先不放 workflow，也别让每次发版都收失败邮件。
+
+## 审计确认没问题的点（不用重复查）
+
+- 3.0.1 UI 残留 0；
+- preload 126 个 invoke 与 handler 总数 126 完全对应；
+- 启动初始化各处都有兜底；
+- UI↔引擎接线完整；
+- 封面链路（去重、15 秒失败缓存、7 天成功缓存、300MB 字节缓存、严格三元匹配）齐全；
+- 流式解密 `tryCreateStreamingPlan` 包住全部建计划异常；
+- asar 785 个文件齐全。
