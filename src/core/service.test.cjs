@@ -54,7 +54,7 @@ test('core.ping 返回 ok 且带服务版本', async (t) => {
   assert.equal(r.ok, true);
   assert.equal(r.result.status, 'ok');
   assert.equal(r.result.service, 'hongguo-core');
-  assert.equal(r.result.version, '1.0.1');
+  assert.equal(r.result.version, '1.0.2');
 });
 
 test('core.profile 读到随包基线：版本/路由/签名已验证', async (t) => {

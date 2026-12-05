@@ -18,6 +18,7 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 
 const service = require('../core/service');
@@ -451,7 +452,7 @@ function createAdapter(deps) {
       name: 'Hongguo',
       productName: 'Hongguo',
       brand: '红果',
-      version: (() => { try { return app.getVersion(); } catch (_) { return '1.0.1'; } })(),
+      version: (() => { try { return app.getVersion(); } catch (_) { return '1.0.2'; } })(),
       appId: APP_ID,
       platform: process.platform,
       arch: process.arch,
@@ -494,6 +495,27 @@ function createAdapter(deps) {
     await fsp.mkdir(dir, { recursive: true });
     await fsp.writeFile(file, JSON.stringify(diag, null, 2), 'utf8');
     return { success: true, path: file };
+  }
+
+  // 渲染层 ErrorBoundary 落盘：真机再崩，错进 userData/logs/crash-<日>.log，
+  // 不用再靠用户截图猜。只记错，不弹框、不阻塞；写盘失败也只回 success:false。
+  async function logRendererError(payload = {}) {
+    try {
+      const message = String(payload?.message || 'unknown renderer error');
+      const stack = String(payload?.stack || '');
+      const componentStack = String(payload?.componentStack || '');
+      const day = new Date().toISOString().slice(0, 10);
+      let dir = '';
+      try { dir = app.getPath('userData'); } catch (_) { /* 未就绪退到临时目录 */ }
+      const file = dir
+        ? path.join(dir, 'logs', `crash-${day}.log`)
+        : path.join(os.tmpdir(), `hongguo-crash-${day}.log`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, `${new Date().toISOString()} [renderer-ui-error] ${message}\n${stack}\n${componentStack}\n`, 'utf8');
+      return { success: true, file };
+    } catch (error) {
+      return { success: false, error: error?.message || String(error) };
+    }
   }
 
   async function getStorageUsage() {
@@ -1055,7 +1077,11 @@ function createAdapter(deps) {
   }
 
   async function browseCategories() {
-    return CATEGORIES.map((item) => ({ ...item }));
+    // 渲染层（Browse.jsx 分类 tab）只认 `slug`：key、active 比对、switchCategory
+    // 全用 c.slug。CATEGORIES 本体只有 id/label，这里补 slug=id，否则首屏
+    // 分类 tab 在 `c.slug.startsWith('hot-')` 处抛 TypeError、整页崩进
+    // ErrorBoundary（1.0.1 真机启动即崩的根因）。
+    return CATEGORIES.map((item) => ({ ...item, slug: item.id }));
   }
 
   async function browseList(params = {}) {
@@ -1573,7 +1599,7 @@ function createAdapter(deps) {
     getBossKeyState, setBossKey, changeWindowZoom, setEpisodePanelOpen, searchWindowShow,
     // 应用信息 / 更新 / 诊断 / 存储
     getAppInfo, getReleaseNotes, checkAppUpdate, getAppUpdateState, openAppUpdate,
-    getPlaybackDiagnostics, exportDiagnostics, getStorageUsage, getStorageRecovery, restoreStorageBackup,
+    getPlaybackDiagnostics, exportDiagnostics, logRendererError, getStorageUsage, getStorageRecovery, restoreStorageBackup,
     // 文件 / 外部
     selectFolder, openFolder, showInFolder, openExternalUrl, openEpisodeExternal,
     openLocalPlayback, releaseLocalPlayback, checkLocalFile, checkMediaAccess,

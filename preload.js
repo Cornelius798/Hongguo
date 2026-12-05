@@ -1,6 +1,6 @@
 // preload.js — contextBridge 暴露（Phase 5）。
 // 渲染层拿到两套桥：
-//   - window.electronAPI：yuchen 壳契约（119 方法 + platform + 28 on* 事件），
+//   - window.electronAPI：yuchen 壳契约（120 方法 + platform + 28 on* 事件），
 //     方法经 'yuchen:call' 走 src/adapter/yuchen-api.js；
 //     事件经 'yuchen:event'（name, payload）分发，唯一例外是老板键：
 //     boss-key 控制器直接发 'boss-key-state' 通道（暂停走播放器通道，
@@ -19,7 +19,7 @@ const METHODS = [
   'windowIsMaximized', 'windowMinimize', 'windowToggleMaximize', 'windowClose',
   'getBossKeyState', 'setBossKey', 'changeWindowZoom', 'setEpisodePanelOpen', 'searchWindowShow',
   'getAppInfo', 'getReleaseNotes', 'checkAppUpdate', 'getAppUpdateState', 'openAppUpdate',
-  'getPlaybackDiagnostics', 'exportDiagnostics', 'getStorageUsage', 'getStorageRecovery',
+  'getPlaybackDiagnostics', 'exportDiagnostics', 'logRendererError', 'getStorageUsage', 'getStorageRecovery',
   'restoreStorageBackup',
   'selectFolder', 'openFolder', 'showInFolder', 'openExternalUrl', 'openEpisodeExternal',
   'openLocalPlayback', 'releaseLocalPlayback', 'checkLocalFile', 'checkMediaAccess',

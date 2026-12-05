@@ -58,7 +58,7 @@ const { writeJsonAtomic } = require('./atomic-json');
 
 const PACKAGE_JSON_PATH = path.resolve(__dirname, '..', '..', 'package.json');
 
-let SERVICE_VERSION = '1.0.1';
+let SERVICE_VERSION = '1.0.2';
 try {
   SERVICE_VERSION = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, 'utf8')).version || SERVICE_VERSION;
 } catch (_) { /* package.json 读不到时用硬编码版本兜底 */ }

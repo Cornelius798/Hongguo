@@ -165,7 +165,12 @@ function Browse({ onNavigate, active = true }) {
     try {
       const list = await window.electronAPI.browseCategories();
       if (Array.isArray(list) && list.length) {
-        setCategories(list);
+        // 兜底归一化：分类项必须有 slug（渲染层 key/active/startsWith 全靠它）。
+        // 即使某路来源只给了 id，也补成 slug，缺 slug 的项丢掉，绝不让
+        // `c.slug.startsWith` 在首屏渲染时抛错。
+        setCategories(list
+          .map((c) => ({ ...c, slug: c?.slug || c?.id || '' }))
+          .filter((c) => c.slug));
       }
     } catch (_) {}
   }, []);
@@ -570,7 +575,7 @@ function Browse({ onNavigate, active = true }) {
       {/* 分类 tab */}
       {source === 'hongguo' && [false, true].map(ranking => {
         const group = (categories.length ? categories : [{ slug: 'real-drama', label: '真人剧' }])
-          .filter(c => c.slug.startsWith('hot-') === ranking);
+          .filter(c => (c.slug || '').startsWith('hot-') === ranking);
         return group.length > 0 && <div className="browse-cats" role="group" aria-label={ranking ? '热播榜单' : '短剧分类'} key={String(ranking)}>
         <span className="browse-nav-label">{ranking ? '热播榜' : '分类'}</span>
         {group.map((c) => (
