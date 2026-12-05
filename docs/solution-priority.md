@@ -54,6 +54,27 @@ Phase 1 只做核心服务成型 + 协议 profile 接线 + IPC 桥 + 主进程�
 | `cover.resolve` 接完整 cover-resolver、`observability.*` 接诊断日志与路由健康 | 2 融合 | 同批复制的 duanju-zero 自有模块，只接线、不改逻辑 |
 | 逆向 | — | Phase 1 不做 |
 
+## Phase 2 每个关键模块走了哪一级
+
+Phase 2 只做取流/签名 + 播放引擎（主通道、签名双轨、bytevc2、画质、
+流式优先、流式记账、HEVC/转码回落、核心服务接线、预取 + 找下一季），
+不做封面/弹幕/下载/UI/播放器 UI。沙盒无法真机真网验证的部分一律标注
+“代码已做、真机真网验证待定”，不写成已验证的定论。
+
+| 模块 | 级别 | 说明 |
+|------|------|------|
+| bytevc2 修法②（无 librempeg 时过滤/降级 bytevc2 候选） | 2 融合 | duanju-zero 3.0.2 审计第 1 项的修法②；`codec-capability.js` 加 `librempegAvailable` 标志位 + 启动探测（`service.init`），`isCodecPlayable('bytevc2')` 依赖它；修法①（编 Windows 版 `librempeg.exe` 进包）未做：沙盒无 mingw 交叉编译器且需联网拉源码/头文件，记为“待 Windows 构建步骤”，不造假文件 |
+| 主通道 `video_model/v1/` + 顶层 `video_id`（`fetchVideoModelPlayUrl`） | 3 搜 + 4 逆向-待验证 | 搜到调研报告的最优组合（miaoxiaohu 等多项目印证的活端点）；响应包络未证实，按 4 种可能形状宽容解析（`extractVideoModel`），需真机真网验证；`multi_video_model/v1/` 死活三方冲突未决，只作回退候选，不写定论 |
+| 签名双轨（本地优先、3 败切远程、2 次本地探测成功切回） | 1 借鉴（superhuluwa 双轨共识）+ 2 融合 | 借鉴 superhuluwa 的双轨阈值思路；融合为本项目形态（`sign-track.js`，本地轨 = 现有纯 JS 签名器 Argus/Ladon + V5 Medusa/Helios，不是 unidbg jar——jar 未接入，见下行）；远程轨是自定契约（POST `{base, values, bodyBase64}`），未接任何第三方签名服务，未配置时留在本地 |
+| 本地 unidbg jar 接入 | 未做 | 沙盒无 JDK、无 jar、无可信下载源；本地轨现用纯 JS 签名器算同一算法。jar 接入（JDK + jar 首用下载 + SHA-256 校验）是后续步骤，不伪装已接 |
+| 每次签名换新随机设备身份（防静默拉黑） | 2 融合 | duanju-zero 自有 `playback-device.js` 加 `freshRandomIdentity()`，主通道每次尝试换新身份；其余环仍用注册身份，主通道失败时由回退链兜底 |
+| 目录接口兜底（`/reading/bookapi/directory/all_items/v/`） | 3 搜 | 搜到 miaoxiaohu v1.0.2 的走法（2026-11-27 官网详情页 `vid_list` 被混淆后改走 App 目录接口）；请求形态未证实，按通用签名形态发 GET、按 4 种响应形状解析，需真机真网验证 |
+| 画质：默认最高档 + 有序列表 + 每档编码信息 | 2 融合 | duanju-zero 自有 `parseAppPlayModel` 上加 `buildQualityList`（像素降序、同像素按编码兼容度排、同档去重）；`defaultQuality` = 最高档，`fallbackChain` = 列表 + `auto` |
+| 流式优先（`serveRange` 按 512 KiB 切片流式供片） | 2 融合 | duanju-zero 自有流式代理的演进：无 Range 全量不再一次性 `Buffer.alloc` 整集；第一片先拉（拉不到直接抛错，handler 回 502），后续片按需拉（ReadableStream + pull 背压）；`memoryBytes` 记账 + `streamingMemoryBytes`（审计第 5 项） |
+| 预取（`playback.prefetch`）+ 找下一季（`catalog.nextSeason`） | 1 借鉴（3.0.2 的 Player.jsx + SequelFinder.jsx + series-search.js） | 直接复用 3.0.2 已验证的自动连播 + 季末预取逻辑：预取 = 提前建好下一集的流式计划并注册进 plan 缓存（PREFETCH_AHEAD=2 由播放器侧调两次）；找下一季 = 按季关联（base 标题 + 季号排序）取下一个 `series_id` 第 1 集，找不到返回 `found:false` 停在季末；`series-search.js` 自含 `seasonTitle`/`sourceOf`/`findSequels`（3.0.2 watch-history.js 的纯函数内联，新项目暂无 watch-history 服务） |
+| 核心服务接线（`stream.*` / `playback.*` / `catalog.nextSeason`） | 2 融合 | Phase 1 服务骨架 + 上面各引擎模块；单个动作失败只返回 `{ok:false}`；密钥不出返回体（`contentKey`/`spadeA` 只放内存）；`min_app_version` 基线 `2.0.10` 未动（版本门对齐等 profile 重新发布时处理） |
+| 逆向 | 4 逆向-待验证 | 只有两处沾逆向边且都未证实：主通道响应包络、目录接口请求形态；都按宽容解析 + 标注待验证处理，不写定论 |
+
 ## 后续 phase 的用法
 
 每个模块定方案时，先在 `docs/parity-checklist.md` 里找到对应条目，再按本文件四级顺序定：

@@ -267,19 +267,30 @@ function playbackRequest(payload, identity, videoId = '', routeId = 'legacy') {
     return signedRoute(base, values, body, route);
 }
 
-function playbackModelRequest(identity, videoId, base, contentType = '1004', routeId = 'model_0') {
-    const route = sourcePolicy.route(routeId) || {};
-    const payload = JSON.stringify(applyBodyOverrides({
+function videoModelValues(identity) {
+    return { aid: '8662', app_name: 'novelread', version_code: '74332', version_name: '7.4.3.32',
+        channel: 'vivo_8662_64', device_platform: 'android', device_type: 'PGT-AN10', os_version: '12',
+        update_version_code: '74332', iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id };
+}
+
+function videoModelPayload(videoId, contentType = '1004', route = {}) {
+    return gzipSync(Buffer.from(JSON.stringify(applyBodyOverrides({
         biz_param: { detail_page_version: 0, device_level: 3, disable_digg_stat: false, from_video_id: '',
             need_all_video_definition: true, need_mp4_align: false, source: 9, use_os_player: false,
             use_server_dns: false, video_platform: 3 },
         content_type: Number(contentType),
         video_id: String(videoId),
-    }, route.body));
-    const body = gzipSync(Buffer.from(payload));
-    return signedRoute(base, { aid: '8662', app_name: 'novelread', version_code: '74332', version_name: '7.4.3.32',
-        channel: 'vivo_8662_64', device_platform: 'android', device_type: 'PGT-AN10', os_version: '12',
-        update_version_code: '74332', iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id }, body, route);
+    }, route.body))));
+}
+
+// sign（可选注入）：默认本地 JS 签名（signedRoute → V5）。远程签名轨
+// （sign-track.js）由调用方注入一个 async 函数，返回 { url, headers, body, method }。
+function playbackModelRequest(identity, videoId, base, contentType = '1004', routeId = 'model_0', { sign } = {}) {
+    const route = sourcePolicy.route(routeId) || {};
+    const body = videoModelPayload(videoId, contentType, route);
+    const values = videoModelValues(identity);
+    if (typeof sign === 'function') return sign(base, values, body, route);
+    return signedRoute(base, values, body, route);
 }
 
 function preloadRequest(identity, videoId, contentType = '1004', routeId = 'preload_current') {
@@ -364,7 +375,7 @@ const metadataDevice = { ...DEVICE, version_code: '73532', version_name: '7.3.5.
     update_version_code: '73532', pv_player: '73532', iid: localId(), device_id: localId() };
 function signedMetadataRequest(apiPath, values = {}, payload = null) {
     if (!['/reading/distribution/category/landpage/v/', '/reading/bookapi/bookmall/cell/change/v',
-        '/novel/player/album_detail/v1/'].includes(apiPath)) {
+        '/novel/player/album_detail/v1/', '/reading/bookapi/directory/all_items/v/'].includes(apiPath)) {
         throw new Error('不支持的 App 目录接口');
     }
     const device = apiPath === '/novel/player/album_detail/v1/'
@@ -864,6 +875,192 @@ async function fetchAppPlayUrlFresh(vid, options) {
     }
 }
 
+// 画质列表（纯函数，可单测）：兼容档按像素从高到低排，同像素按编码
+// 兼容度排（H.264 在前，bytevc2 在后）；同一（像素，编码）只留一条。
+// label 用短边像素（如 1080p）；手动切画质优先于默认（播放器侧规则，
+// 引擎侧只把有序列表与编码信息交出去）。
+function buildQualityList(rows) {
+    const seen = new Set();
+    const list = [];
+    const sorted = [...(rows || [])]
+        .filter(row => row && Number(row.pixels) > 0)
+        .sort((a, b) => b.pixels - a.pixels || a.codecRank - b.codecRank);
+    for (const row of sorted) {
+        const label = `${row.pixels}p`;
+        const key = `${row.pixels}:${row.codec || ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.push({ label, pixels: row.pixels, width: row.width || 0, height: row.height || 0,
+            codec: row.codec || '', codecRank: row.codecRank });
+    }
+    return list;
+}
+
+// 从 video_model/v1/ 响应里取出单个 video_model 对象。
+// 响应包络未证实（沙盒无法真网判定）：同时接受以下形状，任一命中即用——
+//   1) 嵌套（与 multi_video_model 同形）：data[contentType][vid].video_model
+//      或 data.video_model_data[vid].video_model；
+//   2) 按 vid 直接挂：data[vid].video_model；
+//   3) 直出：data.video_model（对象或 JSON 字符串）；
+//   4) data 本身就是 video_model（含 video_list）。
+// video_model 可能是 JSON 字符串（沿用旧解析习惯）或对象；无 video_list
+// 的不算有效模型（播不了）。
+function extractVideoModel(response, vid, contentType = '1004') {
+    if (!response || typeof response !== 'object') return null;
+    const data = response.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const asModel = (value) => {
+        const parsed = typeof value === 'string' ? jsonBody(value) : value;
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.video_list
+            ? parsed : null;
+    };
+    const entries = data[contentType] ?? data.video_model_data ?? null;
+    const entry = entries?.[vid];
+    if (entry) {
+        const model = asModel(entry.video_model);
+        if (model) return model;
+    }
+    if (data[vid]) {
+        const model = asModel(data[vid].video_model);
+        if (model) return model;
+    }
+    const direct = asModel(data.video_model);
+    if (direct) return direct;
+    return asModel(data);
+}
+
+// 主通道：video_model/v1/ + 顶层 video_id（Phase 2；调研报告 §0 第 2 条、
+// §8.2 第 1 条；miaoxiaohu 已验证，2026-12-05 核实）。
+// 冲突状态（写死在代码与文档里，不写成定论）：调研说 multi_video_model/v1/
+// 已死，unilei/xiaoguoguo 与 superhuluwa 仍把它当主通道——三方说法冲突，
+// 须真机真网实测判定，沙盒无法判定。本函数只把 video_model/v1/ 做成主通道，
+// multi_video_model/v1/ 仍保留在 fetchAppPlayUrl 的 legacy 环里作回退候选。
+//
+// 每次尝试都用新的随机设备身份（防静默拉黑；见 playback-device.js）。
+// 顺序：两域名先走已验证的签名请求；签名全失败（空响应/110001）时再试
+// 无签名请求（guoapp 回退链第 ① 环的形态，对 video_model 未证实，
+// 只当便宜的后备尝试，失败即继续下一环）。
+// sign（可选注入）：远程签名轨由 stream-resolver 注入，见 sign-track.js；
+// 默认本地 JS 签名。buildRequest 注入主要供测试用。
+// 成功返回 parseAppPlayModel 结果 + { channel: 'video_model', endpoint, signed }；
+// 全失败抛最后一个错误（.attempts 记每次尝试的 endpoint/signed/code）。
+async function fetchVideoModelPlayUrl(vid, options = {}) {
+    throwIfAborted(options.signal);
+    normalizeDownloadQuality(options.quality); // Validate before network I/O.
+    vid = String(vid || '');
+    if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
+    const contentType = ['1001', '1004'].includes(String(options.contentType)) ? String(options.contentType) : '1004';
+    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 12000;
+    const deadline = Date.now() + timeoutMs;
+    const request = boundedSignal(options.signal, timeoutMs);
+    const { signal } = request;
+    const attempts = [];
+    try {
+        const buildRequest = typeof options.buildRequest === 'function'
+            ? options.buildRequest
+            : async (identity, videoId, base, ct, routeId) => playbackModelRequest(identity, videoId, base, ct, routeId);
+        const freshIdentity = () => {
+            if (typeof playbackDevice.freshRandomIdentity === 'function') return playbackDevice.freshRandomIdentity();
+            return playbackDevice.getPlaybackDevice(requestJson, { signal });
+        };
+        // 有签名两域名 → 无签名两域名。同一域名上签名失败只记一次 attempts
+        //（无签名是另一类尝试，单独记）。
+        const plan = [];
+        MODEL_APIS.forEach((base, index) => plan.push({ base, routeId: `model_${index}`, signed: true }));
+        MODEL_APIS.forEach((base, index) => plan.push({ base, routeId: `model_${index}`, signed: false }));
+        let lastError = null;
+        for (const step of plan) {
+            throwIfAborted(signal);
+            const identity = await freshIdentity();
+            throwIfAborted(signal);
+            try {
+                let req;
+                if (step.signed) {
+                    req = await buildRequest(identity, vid, step.base, contentType, step.routeId);
+                } else {
+                    // 无签名：同一 payload 与查询字段，只是不带签名头。
+                    const route = sourcePolicy.route(step.routeId) || {};
+                    req = signedRoute(step.base, videoModelValues(identity),
+                        videoModelPayload(vid, contentType, route), { auth: 'none' });
+                }
+                const response = await requestJson(req.url, {
+                    method: req.method || 'POST', headers: req.headers, data: req.body,
+                    appRequestDiagnostics: { playback_id: vid, vid },
+                }, deadline, signal);
+                throwIfAborted(signal);
+                const businessCode = Number(response.Code || response.code || 0);
+                if (businessCode !== 0) {
+                    throw Object.assign(new Error('App 接口暂未提供本集播放信息'), {
+                        code: 'BUSINESS_REJECTED', businessCode,
+                    });
+                }
+                const model = extractVideoModel(response, vid, contentType);
+                if (!model) {
+                    throw Object.assign(new Error('App 接口未返回所选分集，已停止取址'), {
+                        code: model === null && response.data ? 'INVALID_RESPONSE' : 'MISSING_MODEL',
+                    });
+                }
+                const parsed = parseAppPlayModel(model, vid, options, true);
+                return { ...parsed, channel: 'video_model', endpoint: step.base, signed: step.signed };
+            } catch (error) {
+                throwIfAborted(signal);
+                lastError = error;
+                attempts.push({ endpoint: step.base, signed: step.signed,
+                    code: error?.code || '', message: String(error?.message || '').slice(0, 200) });
+                // 只有“空响应 / 业务拒绝 110001”才值得继续试下一环；其它错误
+                //（超时、网络、解析）直接停——继续试同一类请求大概率同样失败。
+                const retryable = error.code === 'EMPTY_RESPONSE'
+                    || (error.code === 'BUSINESS_REJECTED' && Number(error.businessCode) === 110001);
+                if (!retryable) break;
+                if (deadline - Date.now() < 1000) break;
+            }
+        }
+        const error = lastError || Object.assign(new Error('主通道未返回本集播放信息'), { code: 'EMPTY_RESPONSE' });
+        error.attempts = attempts;
+        throw error;
+    } finally {
+        request.dispose();
+    }
+}
+
+// App 目录接口兜底（2026-11-27 官网详情页 vid_list 被混淆，miaoxiaohu v1.0.2
+// 改走 /reading/bookapi/directory/all_items/v/ 拉全集纯数字分集 ID）。
+// 请求形态未证实：按 App 目录接口的通用签名形态发 GET（series_id 查询字段）；
+// 响应按多种可能形状解析（items / list / video_list / vid_list）。
+// 未证实 = 需真机真网验证；任何一步失败都抛错，由调用方继续走下一环。
+async function fetchAppDirectoryEpisodeList(seriesId, options = {}) {
+    throwIfAborted(options.signal);
+    const sid = String(seriesId || '');
+    if (!/^\d{1,30}$/.test(sid)) throw Object.assign(new Error('红果剧集编号无效'), { code: 'INVALID_OPTIONS' });
+    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 8000;
+    const deadline = Date.now() + timeoutMs;
+    const request = boundedSignal(options.signal, timeoutMs);
+    try {
+        const req = signedMetadataRequest('/reading/bookapi/directory/all_items/v/', { series_id: sid });
+        const response = await requestJson(req.url, { method: 'GET', headers: req.headers }, deadline, request.signal);
+        throwIfAborted(request.signal);
+        if (!response || Number(response.code ?? response.Code ?? -1) !== 0) {
+            throw Object.assign(new Error('App 目录接口拒绝请求'), { code: 'BUSINESS_REJECTED' });
+        }
+        const data = response.data || {};
+        const rawItems = Array.isArray(data.items) ? data.items
+            : Array.isArray(data.list) ? data.list
+            : Array.isArray(data.video_list) ? data.video_list
+            : Array.isArray(data.vid_list) ? data.vid_list : null;
+        if (!rawItems) throw Object.assign(new Error('App 目录接口未返回分集列表'), { code: 'INVALID_RESPONSE' });
+        const episodes = rawItems.map((item, index) => {
+            const vid = String(item?.vid ?? item?.video_id ?? item ?? '');
+            if (!/^\d{1,30}$/.test(vid)) throw Object.assign(new Error('App 目录分集数据异常'), { code: 'INVALID_RESPONSE' });
+            return { vid, vid_index: Number(item?.vid_index) > 0 ? Number(item.vid_index) : index + 1,
+                title: typeof item?.title === 'string' ? item.title : '', series_id: sid };
+        }).sort((a, b) => a.vid_index - b.vid_index);
+        if (!episodes.length) throw Object.assign(new Error('App 目录分集列表为空'), { code: 'INVALID_RESPONSE' });
+        return { series_id: sid, total: episodes.length, episodes, source: 'directory' };
+    } finally {
+        request.dispose();
+    }
+}
+
 async function resolveSdkAppPlayUrl(vid, options, onFailure) {
     const sdkResult = await sdkPlayback.resolveSdkPlayback(vid, {
         signal: options.signal, contentType: options.contentType, onError: onFailure,
@@ -950,7 +1147,7 @@ function parseAppPlayModel(info, vid, options, inline, requireEncryptionMetadata
                     const identity = `${url}:${contentKey || ''}`;
                     if (seen.has(identity)) continue;
                     seen.add(identity);
-                    variants.push({ url, contentKey, codec: selected.codec === 'bytevc1' ? 'hevc' : selected.codec,
+                    variants.push({ url, contentKey, spadeA: spade || null, codec: selected.codec === 'bytevc1' ? 'hevc' : selected.codec,
                         source: 'app', sourceProvider: options.sourceProvider || 'official', vid,
                         userAgent: inline ? PLAYBACK_UA : VIDEO_UA, quality: allowLowerQuality ? (selected.width && selected.height ? `${Math.min(selected.width, selected.height)}p` : '') : requestedQuality === 'auto' ? selected.quality : requestedQuality,
                         ...(requestedQuality === 'auto' ? {} : { width: selected.width, height: selected.height }) });
@@ -961,7 +1158,17 @@ function parseAppPlayModel(info, vid, options, inline, requireEncryptionMetadata
             }
         } catch (error) { lastError = error; }
     }
-    if (variants.length) return { ...variants[0], variants };
+    if (variants.length) {
+        // 默认最高画质（用户 2026-12-05 21:57 定）：画质列表按像素从高到低排，
+        // 默认取最高档；每档带编码信息（供播放器与转码路径判断）；降档链为
+        // 列表顺序 + 末尾 auto（1080p→720p→auto）。列表取全部兼容档（不过滤
+        // 所选清晰度），与本次实际取到的 variants  tier 无关。
+        const qualities = buildQualityList(compatibleRows);
+        const fallbackChain = [...new Set(qualities.map(item => item.label)), 'auto'];
+        return { ...variants[0], variants, qualities,
+            defaultQuality: qualities[0]?.label || '',
+            fallbackChain };
+    }
     throw lastError?.code === 'SECURITY_BLOCKED' ? lastError
         : Object.assign(new Error('本集片源地址或密钥无法解析'), {
             code: 'INVALID_RESPONSE',
@@ -1070,4 +1277,4 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
     };
 }
 
-module.exports = { fetchAppPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, signedAccountRequest, parseSearchInteger, preserveLargeJsonIntegers, requestJson, SEARCH_API, SEARCH_UA };
+module.exports = { fetchAppPlayUrl, fetchVideoModelPlayUrl, fetchAppDirectoryEpisodeList, extractVideoModel, buildQualityList, playbackModelRequest, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, signedAccountRequest, parseSearchInteger, preserveLargeJsonIntegers, requestJson, SEARCH_API, SEARCH_UA };

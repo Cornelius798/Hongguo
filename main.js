@@ -120,6 +120,8 @@ app.whenReady().then(() => {
     userDataDir: app.getPath('userData'),
     // 远端 profile 覆盖：自托管地址，默认关闭。设置后才启用，见 service.js。
     profileRemoteUrl: process.env.HONGUO_PROFILE_REMOTE_URL || '',
+    // 远程签名服务地址（Phase 2 签名双轨）：未配置时留在本地轨，如实上报。
+    remoteSignerUrl: process.env.HONGUO_REMOTE_SIGNER_URL || '',
     appVersion: app.getVersion(),
   });
   // 启动时远端覆盖检查走后台，不阻塞建窗；未配置时立即返回，不发任何请求。

@@ -5,8 +5,10 @@
 //   - 统一入口 call(action, params)，统一返回 { ok, result, error }；
 //   - 动作注册表按命名空间组织：core.* / cover.* / stream.* / search.* / catalog.* /
 //     library.* / account.* / danmaku.* / download.* / playback.* / shell.* / observability.*；
-//   - 真实动作只接 Phase 0 已验证的引擎纯函数/服务（融合，2 级）；其余命名空间的动作
+//   - 真实动作只接已验证的引擎纯函数/服务（融合，2 级）；其余命名空间的动作
 //     先注册占位，返回 { ok:false, error: 'not implemented: <action>' }，不提前实现业务；
+//     Phase 2 已接线：stream.resolve / stream.routes / playback.prepare /
+//     playback.prefetch / playback.quality / catalog.nextSeason。
 //   - 单个动作失败（抛错/超时/参数非法）只返回 { ok:false }，不拖垮服务；
 //   - 协议 profile（protocol-profile.js）只含协议数据（端点、字段表、超时、重试），
 //     不含开关与指令；启动加载随包基线并 Ed25519 强制验签，远端覆盖默认关闭。
@@ -22,6 +24,11 @@ const profile = require('./protocol-profile');
 const requestLog = require('./app-request-log');
 const routeHealth = require('./route-health');
 const { SOURCE_IDS } = require('./source-order');
+const streamResolver = require('./stream-resolver');
+const seriesSearch = require('./series-search');
+const { searchApp } = require('./hongguo-app-search');
+const streamingPlayback = require('./streaming-playback');
+const codecCapability = require('./codec-capability');
 
 const PACKAGE_JSON_PATH = path.resolve(__dirname, '..', '..', 'package.json');
 
@@ -228,6 +235,131 @@ async function refreshRemoteProfile() {
   }
 }
 
+// ---- 取流/播放准备状态（Phase 2） ----
+//
+// preparedStreams：planKey → 取流元数据（vid/画质/编码/来源/密钥引用）。
+// 密钥（contentKey/spadeA）只放内存、不进返回体、不进日志：播放 phase 的
+// 协议 handler 凭 planKey 取 plan（含 key）供片；渲染层只拿到 URL 与画质信息。
+// plan 缓存本身在 streaming-playback（引用计数）；本表不做逐出——
+// 逐出与 300MB 在线缓存预算是播放 phase 的事，按 plan.memoryBytes 记账
+//（见 streaming-playback.streamingMemoryBytes，审计第 5 项）。
+const PREPARE_PLAN_TIMEOUT_MS = 15 * 1000; // 建流式计划单次预算（取 moov + 建解密计划）
+const PREFETCH_TIMEOUT_MS = 20 * 1000; // 预取取流单次预算（后台工作，不阻塞当前播放）
+const preparedStreams = new Map(); // planKey -> meta
+let streamingFetchImpl = null; // init({ streamingFetchImpl }) 注入（未来接 requestMedia）；默认走全局 fetch
+let seasonSearchFn = null; // 测试注入；默认接 searchApp
+
+// planKey 按“请求画质”记（与 3.0.2 prefetchKey 同构：[seriesId, vid, quality]）：
+// 预取 'auto' 暖好的 plan 只供同为 'auto' 的 prepare 命中；手动切到 '1080p'
+// 是另一个 key，会重新取流——画质不同不能共用一个 plan。
+function planKeyFor(vid, quality) {
+  return `play:${String(vid)}:${quality === 'auto' ? 'auto' : String(quality || 'auto')}`;
+}
+
+function publicPrepared(meta) {
+  return {
+    vid: meta.vid,
+    url: meta.url,
+    codec: meta.codec,
+    source: meta.source,
+    channel: meta.channel,
+    quality: meta.quality,
+    qualities: meta.qualities,
+    defaultQuality: meta.defaultQuality,
+    fallbackChain: meta.fallbackChain,
+    attempts: meta.attempts,
+  };
+}
+
+// 播放准备（playback.prepare 与 playback.prefetch 共用）：
+//   1. plan 缓存命中 → 直接返回（无缝切换下一集的引擎侧保证：预取暖好的
+//      plan 在切集时不用重新取流、不重建计划）；
+//   2. 取流（stream-resolver：主通道 video_model → 回退链）；
+//   3. 流式准入通过 → 建流式计划并注册进 plan 缓存（planKey）；
+//      准入不过或建计划失败 → streaming:{ready:false, fallback:'whole-episode'}，
+//      调用方走整集回落（原因记在 streaming.error 里，回报也要写清楚）。
+// prefetch=true 时取流加 20 秒预算；失败只抛错（service.call 转 {ok:false}），
+// 播放器记失败、稍后重试，不影响当前播放。
+async function preparePlayback(params, { prefetch = false } = {}) {
+  const vid = String(params.vid || '');
+  if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
+  const seriesId = typeof params.seriesId === 'string' ? params.seriesId : '';
+  const quality = typeof params.quality === 'string' && params.quality ? params.quality : 'auto';
+  const contentType = ['1001', '1004'].includes(String(params.contentType)) ? String(params.contentType) : '1004';
+  const allowLowerQuality = params.allowLowerQuality === true;
+  const planKey = planKeyFor(vid, quality);
+  const cached = streamingPlayback.getCachedStreamingPlan(planKey);
+  const cachedMeta = preparedStreams.get(planKey);
+  if (cached && cachedMeta && cachedMeta.vid === vid) {
+    return {
+      ...publicPrepared(cachedMeta),
+      streaming: { ready: true, cached: true, planKey, memoryBytes: streamingPlayback.streamingMemoryBytes(cached) },
+    };
+  }
+  const resolved = await streamResolver.resolveStream({
+    vid, seriesId, quality, contentType, allowLowerQuality,
+    ...(prefetch ? { signal: AbortSignal.timeout(PREFETCH_TIMEOUT_MS) } : {}),
+  });
+  const meta = {
+    vid,
+    quality: resolved.quality || resolved.defaultQuality || '',
+    channel: resolved.channel,
+    codec: resolved.codec,
+    source: resolved.source,
+    url: resolved.url,
+    qualities: resolved.qualities,
+    defaultQuality: resolved.defaultQuality,
+    fallbackChain: resolved.fallbackChain,
+    contentKey: resolved.contentKey,
+    spadeA: resolved.spadeA,
+    attempts: resolved.attempts,
+  };
+  // 流式准入（streaming-playback.isStreamingEligible）：主通道给 spadeA
+  //（parseAppPlayModel 从模型透出）时可流式；contentKey-only 且无 spadeA
+  // 的来源（官网公开片源等）仍走已验证的 FFmpeg 整集路径（3.0.2 原政策，
+  // 见 streaming-playback.test.cjs 准入判定）；明文无密钥的也一样。
+  const playInfo = { url: resolved.url, spadeA: resolved.spadeA, codec: resolved.codec };
+  let streaming = { ready: false, planKey, error: '', fallback: 'whole-episode' };
+  if (streamingPlayback.isStreamingEligible(playInfo)) {
+    const { plan, error } = await streamingPlayback.tryCreateStreamingPlan({
+      url: resolved.url,
+      spadeA: resolved.spadeA || undefined,
+      key: resolved.contentKey || undefined,
+      fetchImpl: streamingFetchImpl || undefined,
+      signal: AbortSignal.timeout(PREPARE_PLAN_TIMEOUT_MS),
+    });
+    if (plan) {
+      streamingPlayback.registerStreamingPlan(planKey, plan);
+      preparedStreams.set(planKey, meta);
+      streaming = { ready: true, cached: false, planKey, memoryBytes: streamingPlayback.streamingMemoryBytes(plan) };
+    } else {
+      streaming = {
+        ready: false, planKey,
+        error: error ? `${error.code || ''} ${error.message || ''}`.trim() : '建流式计划失败',
+        fallback: 'whole-episode',
+      };
+    }
+  } else {
+    streaming = { ready: false, planKey, error: 'not eligible for streaming', fallback: 'whole-episode' };
+  }
+  return { ...publicPrepared(meta), streaming };
+}
+
+// 季末搜索的默认 search 适配器：把 searchApp（抛错式）包成 series-search
+// 要的 { success, results } 形状；fuzzy 由 App 搜索本身决定，忽略。
+async function defaultSeasonSearch(keyword, { deadline } = {}) {
+  try {
+    const result = await searchApp(keyword, { deadline: Number(deadline) > 0 ? Number(deadline) : Date.now() + 8000 });
+    return {
+      success: result?.success === true,
+      results: Array.isArray(result?.results) ? result.results : [],
+      error: result?.error || '',
+    };
+  } catch (error) {
+    return { success: false, results: [], error: error?.message || String(error) };
+  }
+}
+
 // ---- 服务生命周期 ----
 //
 // init：加载 profile 基线（Ed25519 验签在 protocol-profile.init/loadBaseline 内做；
@@ -239,10 +371,30 @@ async function refreshRemoteProfile() {
 // 崩溃隔离：单个动作异常/超时只影响本次调用（见 call 的 try/catch 与竞态超时）；
 // 主进程全局异常处理在 main.js（uncaughtException / unhandledRejection 写日志 + 弹框 + 退出）。
 
-function init({ userDataDir, profileRemoteUrl: remoteUrl, appVersion = '', publicKey, baselinePath } = {}) {
+function init({ userDataDir, profileRemoteUrl: remoteUrl, appVersion = '', publicKey, baselinePath, remoteSignerUrl, streamingFetchImpl: fetchImpl } = {}) {
   if (started) return profileStatus();
   started = true;
   if (typeof remoteUrl === 'string' && remoteUrl.trim()) profileRemoteUrl = remoteUrl.trim();
+  // 远程签名服务地址（Phase 2 签名双轨）：main.js 从环境变量
+  // HONGUO_REMOTE_SIGNER_URL 传入；未配置时留在本地轨，如实上报。
+  if (typeof remoteSignerUrl === 'string' && remoteSignerUrl.trim()) {
+    try {
+      streamResolver.configure({ remoteSignerUrl: remoteSignerUrl.trim() });
+    } catch (error) {
+      if (!initError) initError = `远程签名地址无效：${sanitizeErrorMessage(error.message)}`;
+    }
+  }
+  if (typeof fetchImpl === 'function') streamingFetchImpl = fetchImpl;
+  // librempeg 探测（Phase 2，bytevc2 修法②）：启动时探一次，决定
+  // isCodecPlayable('bytevc2')。探不到文件时为 false（bytevc2 候选被过滤）；
+  // 探测本身失败时保持 unknown（null），按旧行为放行 bytevc2。
+  try {
+    const available = codecCapability.detectLibrempegAvailable({
+      resourcesPath: process.resourcesPath || '',
+      rootDir: path.resolve(__dirname, '..', '..'),
+    });
+    codecCapability.setLibrempegAvailable(available);
+  } catch (_) { /* 探测失败不阻塞启动 */ }
   try {
     if (userDataDir) {
       coverResolver.configure({ userDataDir });
@@ -273,9 +425,98 @@ function __resetForTests() {
   profile.__resetForTests();
   coverResolver.resetConfiguration();
   requestLog.resetConfiguration();
+  streamResolver.__resetForTests();
+  preparedStreams.clear();
+  streamingFetchImpl = null;
+  seasonSearchFn = null;
 }
 
-// ---- 真实动作 ----
+function __setSeasonSearchForTests(fn) {
+  seasonSearchFn = typeof fn === 'function' ? fn : null;
+}
+
+// ---- 真实动作（Phase 2 接线） ----
+
+// stream.resolve：取流编排（主通道 video_model → 回退链），只返回归一化结果；
+// 密钥（contentKey/spadeA）不出返回体，改给 hasDecryptKey 供调用方判断。
+register('stream.resolve', async (params = {}) => {
+  const resolved = await streamResolver.resolveStream({
+    vid: String(params.vid || ''),
+    seriesId: typeof params.seriesId === 'string' ? params.seriesId : '',
+    quality: typeof params.quality === 'string' ? params.quality : 'auto',
+    contentType: typeof params.contentType === 'string' ? params.contentType : '1004',
+    allowLowerQuality: params.allowLowerQuality === true,
+  });
+  const { contentKey, spadeA, ...rest } = resolved;
+  return { ...rest, hasDecryptKey: Boolean(contentKey || spadeA) };
+});
+
+// stream.routes：取流路由总览（主通道 + 回退链 + 签名轨状态 + 熔断状态 +
+// multi_video_model/v1/ 冲突未决标注）。
+register('stream.routes', () => streamResolver.getRoutesStatus());
+
+// catalog.nextSeason：按季关联找下一季（series-search.findNextSeason）。
+// 找到 → { found:true, nextSeriesId, nextTitle, season, episodeIndex:1 }；
+// 找不到 → { found:false }，调用方停在当前季末，别乱跳到不相关的剧。
+register('catalog.nextSeason', async (params = {}) => {
+  const seriesId = String(params.seriesId || '');
+  const seriesTitle = String(params.seriesTitle || '');
+  if (!/^\d{1,30}$/.test(seriesId)) throw new Error('剧集编号无效');
+  if (!seriesTitle.trim()) throw new Error('剧名不能为空');
+  const localCandidates = Array.isArray(params.localCandidates) ? params.localCandidates : [];
+  const deadline = Number(params.deadline) > 0 ? Number(params.deadline) : Date.now() + 15000;
+  const search = seasonSearchFn || defaultSeasonSearch;
+  return seriesSearch.findNextSeason(
+    { series_id: seriesId, series_title: seriesTitle },
+    localCandidates,
+    search,
+    { deadline },
+  );
+});
+
+// playback.prepare：取流 + 建流式计划（主路径）；流式建不起来时返回
+// streaming:{ready:false, fallback:'whole-episode'}，调用方走整集回落。
+register('playback.prepare', async (params = {}) => preparePlayback(params, { prefetch: false }));
+
+// playback.prefetch：下一集预取（无缝切换下一集的引擎侧动作，3.0.2
+// Player.jsx prepareNextEpisode + prepareOnlinePlay 的引擎对应物）。
+// 与 prepare 同一条准备链路（取流 + 建流式计划 + 注册进 plan 缓存），
+// 区别：只返回就绪状态，不返回 URL；切集时播放器再调 playback.prepare，
+// 命中已建好的 plan 直接续上。失败只返回 {ok:false}，不影响当前播放。
+// 播放器侧按 3.0.2 的做法：当前集开播后对后面 2 集各调一次本动作；
+// 季末（最后一集）改调 catalog.nextSeason 做季末预取。
+register('playback.prefetch', async (params = {}) => {
+  const prepared = await preparePlayback(params, { prefetch: true });
+  return {
+    ready: prepared.streaming.ready,
+    vid: prepared.vid,
+    planKey: prepared.streaming.planKey,
+    quality: prepared.quality,
+    channel: prepared.channel,
+    cached: prepared.streaming.cached === true,
+    streaming: prepared.streaming,
+  };
+});
+
+// playback.quality：取流返回的有序画质列表 + 默认最高档 + 降档链
+//（默认最高画质，用户 2026-12-05 21:57 定；每档带编码信息，供播放器与
+// 转码路径判断；手动切画质优先于默认——播放器侧规则，引擎只交列表）。
+register('playback.quality', async (params = {}) => {
+  const resolved = await streamResolver.resolveStream({
+    vid: String(params.vid || ''),
+    seriesId: typeof params.seriesId === 'string' ? params.seriesId : '',
+    quality: 'auto', // 取全列表：默认最高档在 defaultQuality 里
+    contentType: typeof params.contentType === 'string' ? params.contentType : '1004',
+    allowLowerQuality: false,
+  });
+  return {
+    vid: resolved.vid,
+    qualities: resolved.qualities,
+    defaultQuality: resolved.defaultQuality,
+    fallbackChain: resolved.fallbackChain,
+    current: typeof params.quality === 'string' && params.quality ? params.quality : resolved.defaultQuality,
+  };
+});
 
 register('core.ping', () => ({
   status: 'ok',
@@ -344,9 +585,6 @@ register('observability.health', () => {
 
 registerPlaceholder('cover.prefetch');
 
-registerPlaceholder('stream.resolve');
-registerPlaceholder('stream.routes');
-
 registerPlaceholder('search.query');
 registerPlaceholder('search.suggest');
 
@@ -372,9 +610,6 @@ registerPlaceholder('download.pause');
 registerPlaceholder('download.resume');
 registerPlaceholder('download.cancel');
 
-registerPlaceholder('playback.prepare');
-registerPlaceholder('playback.quality');
-
 registerPlaceholder('shell.bossKey');
 registerPlaceholder('shell.toggleTray');
 registerPlaceholder('shell.toggleMiniWindow');
@@ -397,4 +632,5 @@ module.exports = {
   SERVICE_VERSION,
   DEFAULT_ACTION_TIMEOUT_MS,
   __resetForTests,
+  __setSeasonSearchForTests,
 };

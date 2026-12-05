@@ -37,6 +37,10 @@
  *   releaseOnlineSession / deleteOnlineCacheEntry 各释放一份，
  *   计数归零时从表里删掉。plan 对象本身由 entry 引用续命，
  *   表里删掉不等于对象失效——正在播的 session 不受影响。
+ * - 记账（Phase 2，审计第 5 项）：流式条目只占 moov + 64KB 探针的内存，
+ *   在线缓存预算必须按 plan.memoryBytes（见 streamingMemoryBytes）记，
+ *   绝不能按 plan.size（整集大小）记；本项目薄壳暂无 onlineCache，
+ *   播放 phase 建缓存时按此规则落。
  * - prefetch（投屏准备 / 下集后台预取）不走流式：投屏要整集
  *   buffer/filePath（casting.start 无 buffer 会直接报错），预取
  *   的语义就是提前备好整集。main.js 里 prefetch 命中流式缓存项
@@ -50,6 +54,7 @@ const {
   parseRangeHeader,
   StreamingProxyError,
   STREAMING_ERRORS,
+  TRANSPORT_SLICE_BYTES,
 } = require('./stream-decrypt-proxy');
 
 // ---------------------------------------------------------------- 准入判定
@@ -141,6 +146,16 @@ async function tryCreateStreamingPlan({ url, spadeA, key, fetchImpl, signal } = 
 // ---------------------------------------------------------------- 按 Range 供片
 // request 是协议 handler 的 Fetch API Request（headers.get / method / signal）。
 // 无 Range → 200 全量；有 Range → 206 + Content-Range；非法/越界 → 416。
+//
+// 流式优先（用户 2026-12-05 22:03 定：点开就能看，不要先看“正在下载”）：
+// 响应体是 ReadableStream，按 TRANSPORT_SLICE_BYTES（512 KiB）逐片
+// readRange 后 enqueue——第一个切片就绪即开始向播放器供片，后台继续拉
+// 剩余片；无 Range 的全量请求也不再一次性 Buffer.alloc 整集内存
+// （审计 3.0.2 第 5 项：旧 serveRange 调 readRange(plan, 0, total)，
+// readRange 在函数内 Buffer.alloc(clampedEnd - start)，上限 1 GB）。
+// 第一片是先拉出来的：拉不到时 serveRange 直接抛错（handler 侧回 502），
+// 不给播放器一个先 200 再中途断掉的半截 body；后续片拉取失败时流出错，
+// 由消费方（handler）按同一规则处理。
 // readRange 出错时抛错（由 handler 处理：URL_EXPIRED 走过期恢复，其它回 502），不返回半截 body。
 async function serveRange(plan, request) {
   if (!plan || typeof plan.size !== 'number') {
@@ -167,8 +182,37 @@ async function serveRange(plan, request) {
   if (request.method === 'HEAD') {
     return new Response(null, { status: range ? 206 : 200, headers });
   }
-  const body = await readRange(plan, start, end + 1, { fetchImpl, signal: request.signal });
-  return new Response(body, { status: range ? 206 : 200, headers });
+  // 第一片先拉：失败即抛错（旧契约）；成功后剩余片按需拉取（背压由流控制）。
+  const firstEnd = Math.min(end + 1, start + TRANSPORT_SLICE_BYTES);
+  const first = await readRange(plan, start, firstEnd, { fetchImpl, signal: request.signal });
+  let cursor = firstEnd;
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(first);
+      if (cursor > end) controller.close();
+    },
+    async pull(controller) {
+      if (cursor > end) {
+        controller.close();
+        return;
+      }
+      const sliceEnd = Math.min(end + 1, cursor + TRANSPORT_SLICE_BYTES);
+      const chunk = await readRange(plan, cursor, sliceEnd, { fetchImpl, signal: request.signal });
+      cursor = sliceEnd;
+      controller.enqueue(chunk);
+      if (cursor > end) controller.close();
+    },
+  });
+  return new Response(stream, { status: range ? 206 : 200, headers });
+}
+
+// 流式条目记账（审计 3.0.2 第 5 项，Phase 2）：在线缓存预算按 plan
+// 实际内存占用记，不按输出文件总大小记。plan.memoryBytes 由
+// createStreamingPlan 给出（moov + ftyp + 样本表估算）；没有该字段
+// 的旧 plan 退回 plan.size（偏保守的高估，不会少记）。
+function streamingMemoryBytes(plan) {
+  if (!plan || typeof plan !== 'object') return 0;
+  return Number.isFinite(plan.memoryBytes) && plan.memoryBytes > 0 ? plan.memoryBytes : plan.size || 0;
 }
 
 // ---------------------------------------------------------------- plan 缓存（引用计数）
@@ -228,6 +272,7 @@ module.exports = {
   createRequestMediaFetchImpl,
   tryCreateStreamingPlan,
   serveRange,
+  streamingMemoryBytes,
   registerStreamingPlan,
   retainStreamingPlan,
   releaseStreamingPlan,

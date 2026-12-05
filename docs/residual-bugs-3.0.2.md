@@ -25,7 +25,19 @@
 
 ## bytevc2 最先修（Phase 2 取流/播放）
 
-⏳ 发版里没有解码 bytevc2 用的 `librempeg.exe`（只有 ffmpeg/ffprobe，LICENSE
+✅ 已修（Phase 2，修法②）：`codec-capability.js` 加 `librempegAvailable`
+标志位（默认 `null` = 未知，按旧行为放行 bytevc2；`false` = 已确认不存在
+→ `isCodecPlayable('bytevc2')` 返回 false，`filterCodecCandidates` 过滤掉
+bytevc2 候选、有其它编码变体时优先用）；`service.init` 启动时探一次
+（`detectLibrempegAvailable` 查 `bin/librempeg[.exe]` / `resources/bin/librempeg[.exe]`）。
+测试：`codec-capability-bytevc2.test.cjs`（6 项全过）。
+
+修法①未做，记为“待 Windows 构建步骤”：沙盒无 `x86_64-w64-mingw32-gcc`
+交叉编译器，且构建需联网拉 librempeg 源码/x264/编解码头文件，沙盒里编不出
+Windows 版 `librempeg.exe`，不造假文件占位。若以后走了①，打包脚本必须校验
+`resources/bin/librempeg.exe` 存在、缺失即构建失败。
+
+⏳ 原问题：发版里没有解码 bytevc2 用的 `librempeg.exe`（只有 ffmpeg/ffprobe，LICENSE
 打进去了、二进制没打进去），取到 bytevc2 流（1080p/4K 行常见）时抛
 `LOCAL_MEDIA_TOOL_ERROR` 且列为 terminal 错误、不重试不换候选，一次即死。
 这不是 3.0.x 回归（2.0.7 里也有），是旧坑。
@@ -42,6 +54,11 @@
 `scripts/setup-ffmpeg.js:26-30`。
 
 注意：沙盒里无法验证当前热门剧 bytevc2 命中率，需真机确认，不用现在追问用户。
+
+绑定决策（见 `docs/product-decisions.md`）：用户已定“播放默认最高画质”
+（最高档常是 bytevc2 编码），且他那台电脑没有 HEVC 扩展（免费 OEM 版装不上、
+收费版没买），H.265 内容基本都走转码回落。bytevc2 修法不到位，
+“默认最高画质”反而会让播放更容易失败——所以本项必须在播放 phase 之前到位。
 
 ## 设置保存被代理锁死（设置 phase）
 
@@ -72,9 +89,33 @@
 关键约束：只允许档位变化时清零，绝不能在每次 `startOnlinePlay` / `resetPlayback`
 里无条件清——否则复活无限转码循环。修完必须全量重跑 `check-player-*.cjs`。
 
+关键约束（2026-12-05 22:16，用户补定）：修本项时只能修标记逻辑，绝不能把
+自动连播 + 季末预取的逻辑改坏——无缝切换下一集（`playback.prefetch` 提前备好
+下一集的流式计划，切集直接续上）与自动搜索下一季（`catalog.nextSeason` 按季
+关联找下一个 `series_id`）是播放体验的核心；耗尽标记的清零点只能落在档位
+变化处，不能落在切集/预取/季末续播的链路上。
+
+用户机器事实（见 `docs/product-decisions.md`）：他没有 HEVC 扩展，转码回落
+（auto-compat / “转码后播放”）是他的主路径，不是边缘情况。修本项时别把转码
+路径修坏了；转码回落有性能或体验问题（比如转码等太久）要在回报里写清楚。
+
 ## 流式缓存记账 + 无 Range 整分配（Phase 2/播放 phase）
 
-⏳ 两处：
+✅ 已修（Phase 2）：
+
+- `serveRange`（`streaming-playback.js`）无 Range 时改按 512 KiB 切片流式供片
+  （ReadableStream + pull 背压，第一片先拉、拉不到直接抛错，handler 回 502），
+  不再一次性 `Buffer.alloc` 整集内存；测试：`streaming-playback-streaming.test.cjs`
+ （1.2 MiB 文件按 ≤512 KiB 切片拉取、读出第一块时最后一片还没拉、输出与真值一致）。
+- 记账：`createStreamingPlan` 返回 `memoryBytes`（moov + ftyp + 样本表估算，
+  不是整集大小），`streamingMemoryBytes(plan)` 供缓存记账用；没有该字段的旧 plan
+  退回 `plan.size`（偏保守的高估，不少记）。
+- 薄壳 `main.js` 里没有 onlineCache、没有 `entry.size = plan.size` 的对应点
+  （3.0.2 坐标 `main.js:3765` 在新项目无 counterpart）；播放 phase 建在线缓存
+  时必须按 `plan.memoryBytes` 记账，绝不能按 `plan.size` 记——规则已写进
+  `streaming-playback.js` 模块头注释。
+
+⏳ 原问题两处：
 
 - `main.js:3765`：`entry.size = plan.size`——流式条目只占内存一个 moov + 64KB
   探针，却按完整文件大小计入 300MB 在线缓存预算。

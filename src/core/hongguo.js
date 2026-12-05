@@ -785,6 +785,32 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0, content_type } = 
       }
     }
   }
+  // 目录接口兜底（Phase 2）：2026-11-27 官网详情页 vid_list 被混淆，
+  // App 目录接口 /reading/bookapi/directory/all_items/v/ 拉全集分集 ID
+  //（miaoxiaohu v1.0.2 的走法）。请求形态未证实（需真机真网验证）；
+  // 失败只记错、继续走下一环，不阻塞取流。
+  let directoryError = null;
+  if (typeof appSource?.fetchAppDirectoryEpisodeList === 'function') {
+    const dirRemaining = deadline ? deadline - Date.now() : APP_DETAIL_LIST_TIMEOUT_MS;
+    if (deadline && dirRemaining <= 0) {
+      directoryError = Object.assign(new Error('请求超时'), { code: 'ETIMEDOUT' });
+    } else {
+      const dirTimeout = deadline
+        ? Math.min(APP_DETAIL_LIST_TIMEOUT_MS, Math.max(1, Math.floor(dirRemaining * 0.6)))
+        : APP_DETAIL_LIST_TIMEOUT_MS;
+      const dirBudget = boundedSignal(undefined, dirTimeout);
+      try {
+        return await appSource.fetchAppDirectoryEpisodeList(seriesId, {
+          timeoutMs: dirTimeout,
+          signal: dirBudget.signal,
+        });
+      } catch (error) {
+        directoryError = dirBudget.signal.aborted ? abortError(dirBudget.signal) : error;
+      } finally {
+        dirBudget.dispose();
+      }
+    }
+  }
   let webError;
   try {
     const web = await fetchEpisodeListFromWeb(seriesId, deadline);
@@ -803,7 +829,8 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0, content_type } = 
     j = await apiCall("/novel/player/multi_video_detail/preload/v1", body, 3, 25000, deadline);
   } catch (e) {
     const appPart = appError ? `，App详情（${describeListSourceError(appError)}）` : '';
-    throw new Error(`获取分集失败：openhongguo（${describeListSourceError(sdkError)}）${appPart}，官网数据源（${webError.message}），备用接口（${e.message}）`);
+    const dirPart = directoryError ? `，目录接口（${describeListSourceError(directoryError)}）` : '';
+    throw new Error(`获取分集失败：openhongguo（${describeListSourceError(sdkError)}）${appPart}${dirPart}，官网数据源（${webError.message}），备用接口（${e.message}）`);
   }
   if (!j || j.code !== 0) {
     throw new Error("detail API 失败: " + JSON.stringify(j || {}).slice(0, 200));

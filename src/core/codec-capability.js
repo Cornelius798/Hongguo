@@ -19,6 +19,41 @@ const HEVC_CODECS = Object.freeze(['hevc', 'h265', 'h265_hvc1', 'hvc1', 'hev1', 
 // null = not probed yet (assume playable); boolean once reported.
 let capability = { h264: null, hevc: null, softwareDecode: false };
 
+// ByteVC2 转码能力（审计 3.0.2 第 1 项，修法②，Phase 2 落地）：
+// bytevc2 只能由 librempeg 解码；发版里没有 librempeg.exe 时，bytevc2
+// 候选必须被过滤/降级，否则“默认最高画质”会优先挑中播不了的最高档。
+// null = 未探测（保持旧行为：视为可播，避免在探测前就拦截播放）；
+// true = 已确认 librempeg 存在；false = 已确认不存在 → bytevc2 不可播。
+// 探测在 service.init 里做（见 codec-capability.detectLibrempegAvailable），
+// 不在模块加载时做：路径依赖打包形态（resources/bin），测试里可注入。
+let librempegAvailable = null;
+
+function setLibrempegAvailable(value) {
+  librempegAvailable = value === true ? true : value === false ? false : null;
+  return librempegAvailable;
+}
+
+function isLibrempegAvailable() {
+  return librempegAvailable;
+}
+
+// 在候选位置找 librempeg 可执行文件。win32 用 librempeg.exe，其余平台用
+// librempeg；打包后在 resources/bin 下，开发时在工程根 resources/bin 下。
+// 只做存在性检查，不执行、不校验版本（版本校验是打包脚本的事）。
+function detectLibrempegAvailable({ resourcesPath = '', rootDir = '' } = {}) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const name = process.platform === 'win32' ? 'librempeg.exe' : 'librempeg';
+  const bases = [resourcesPath, rootDir].filter(Boolean);
+  for (const base of bases) {
+    try {
+      if (fs.existsSync(path.join(base, 'bin', name))) return true;
+      if (fs.existsSync(path.join(base, 'resources', 'bin', name))) return true;
+    } catch (_) { /* 权限等问题按不存在处理 */ }
+  }
+  return false;
+}
+
 function normalizeReport(report) {
   const next = { ...capability };
   if (report && typeof report === 'object') {
@@ -54,14 +89,20 @@ function isHevcCodec(codec) {
 // A candidate stream is playable when its codec is not HEVC-family, or
 // HEVC is playable on this machine, or the request is for compat
 // transcoding (the player explicitly wants the HEVC stream to transcode it).
+// bytevc2 is playable only when librempeg exists (修法②)：未探测时视为可播
+// （保持旧行为），探测到不存在时过滤掉——转码请求（forTranscode）除外，
+// 转码路径自己会报 LOCAL_MEDIA_TOOL_ERROR，不由这里拦截。
 function isCodecPlayable(codec, { forTranscode = false, capability: report = capability } = {}) {
   if (forTranscode) return true;
+  const normalized = String(codec || '').toLowerCase();
+  if (normalized === 'bytevc2') return librempegAvailable !== false;
   if (!isHevcCodec(codec)) return true;
   return isHevcPlayable(report);
 }
 
 function reset() {
   capability = { h264: null, hevc: null, softwareDecode: false };
+  librempegAvailable = null;
 }
 
 module.exports = {
@@ -71,5 +112,8 @@ module.exports = {
   isHevcPlayable,
   isHevcCodec,
   isCodecPlayable,
+  setLibrempegAvailable,
+  isLibrempegAvailable,
+  detectLibrempegAvailable,
   reset,
 };

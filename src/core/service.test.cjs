@@ -81,9 +81,9 @@ test('未知动作返回 { ok:false } 且不抛', async (t) => {
 
 test('占位动作返回 not implemented，不提前实现业务', async (t) => {
   freshService(t);
-  for (const action of ['cover.prefetch', 'stream.resolve', 'search.query', 'catalog.home',
+  for (const action of ['cover.prefetch', 'search.query', 'catalog.home',
     'library.history', 'account.status', 'danmaku.fetch', 'download.create',
-    'playback.prepare', 'shell.bossKey', 'observability.selfCheck']) {
+    'shell.bossKey', 'observability.selfCheck']) {
     const r = await service.call(action, {});
     assert.equal(r.ok, false, action);
     assert.equal(r.error, `not implemented: ${action}`);
@@ -302,4 +302,176 @@ test('shutdown 后停服：后续调用返回 service stopped', async (t) => {
   assert.equal(r.ok, false);
   assert.match(r.error, /service stopped/);
   service.__resetForTests();
+});
+
+// ---------------------------------------------------------------- Phase 2 接线：stream / playback / catalog.nextSeason
+const streamResolver = require('./stream-resolver');
+const streamingPlayback = require('./streaming-playback');
+
+function fakeResolved(overrides = {}) {
+  return {
+    url: 'https://qznovelvod.com/ep.mp4',
+    contentKey: '287216bfa89e662a0f748120c305e199',
+    spadeA: 'k7wd8lO6G/dhixnESLgG9k2BCvxFtxX+Xrkl8my/EvVBugmCgg==',
+    codec: 'h264', source: 'app', vid: '123456',
+    variants: [{ url: 'https://qznovelvod.com/ep.mp4', codec: 'h264', quality: '1080p', width: 1080, height: 1920 }],
+    qualities: [
+      { label: '1080p', pixels: 1080, codec: 'h264' },
+      { label: '720p', pixels: 720, codec: 'h264' },
+    ],
+    defaultQuality: '1080p',
+    fallbackChain: ['1080p', '720p', 'auto'],
+    channel: 'video_model', endpoint: '', signed: true, attempts: [],
+    ...overrides,
+  };
+}
+
+// 取流注入：freshService 之后调（freshService 会复位 resolver）。
+// resolve 为函数时按调用计次；为 Error 时每次取流都抛；缺省返回 fakeResolved。
+function injectResolver(t, { resolve, fallback } = {}) {
+  let calls = 0;
+  streamResolver.__resetForTests();
+  streamResolver.configure({
+    fetchVideoModelPlayUrl: async (vid, options) => {
+      calls += 1;
+      if (typeof resolve === 'function') return resolve(vid, options, calls);
+      if (resolve instanceof Error) throw resolve;
+      return resolve ?? fakeResolved();
+    },
+    fetchPlayUrlSingle: async () => fallback ?? { url: null, error: '无', code: 'SOURCE_UNAVAILABLE' },
+  });
+  t.after(() => streamResolver.__resetForTests());
+  return { calls: () => calls };
+}
+
+test('stream.resolve：返回归一化结果，密钥不出返回体', async (t) => {
+  freshService(t);
+  injectResolver(t, {});
+  const r = await service.call('stream.resolve', { vid: '123456', seriesId: '111' });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.channel, 'video_model');
+  assert.equal(r.result.url, 'https://qznovelvod.com/ep.mp4');
+  assert.equal(r.result.defaultQuality, '1080p');
+  assert.equal(r.result.hasDecryptKey, true);
+  assert.equal('contentKey' in r.result, false, 'contentKey 不得出 service');
+  assert.equal('spadeA' in r.result, false, 'spadeA 不得出 service');
+});
+
+test('stream.resolve 失败只返回 {ok:false}，服务不垮', async (t) => {
+  freshService(t);
+  injectResolver(t, { resolve: Object.assign(new Error('无片源'), { code: 'SOURCE_UNAVAILABLE' }) });
+  const r = await service.call('stream.resolve', { vid: '123456' });
+  assert.equal(r.ok, false);
+  const ping = await service.call('core.ping');
+  assert.equal(ping.ok, true);
+});
+
+test('stream.routes：主通道 + 回退链 + 签名轨 + 冲突未决标注', async (t) => {
+  freshService(t);
+  const r = await service.call('stream.routes', {});
+  assert.equal(r.ok, true);
+  assert.equal(r.result.primary.channel, 'video_model');
+  assert.deepEqual(r.result.fallback.order, ['openhongguo', 'sdk', 'app', 'djapi', 'web']);
+  assert.equal(r.result.signTrack.mode, 'local');
+  assert.match(r.result.multiVideoModelConflict, /unresolved/);
+});
+
+test('playback.quality：有序画质列表 + 默认最高档 + 降档链', async (t) => {
+  freshService(t);
+  injectResolver(t, {});
+  const r = await service.call('playback.quality', { vid: '123456' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.result.qualities.map((q) => q.label), ['1080p', '720p']);
+  assert.equal(r.result.defaultQuality, '1080p');
+  assert.deepEqual(r.result.fallbackChain, ['1080p', '720p', 'auto']);
+  assert.equal(r.result.current, '1080p');
+  const manual = await service.call('playback.quality', { vid: '123456', quality: '720p' });
+  assert.equal(manual.result.current, '720p', '手动切画质优先于默认');
+});
+
+test('playback.prepare：bytevc2 不进流式，回 whole-episode 且不抛错', async (t) => {
+  freshService(t);
+  injectResolver(t, { resolve: fakeResolved({ codec: 'bytevc2', spadeA: null, contentKey: null }) });
+  const r = await service.call('playback.prepare', { vid: '123456' });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.streaming.ready, false);
+  assert.equal(r.result.streaming.fallback, 'whole-episode');
+  assert.equal(r.result.url, 'https://qznovelvod.com/ep.mp4');
+  assert.equal('contentKey' in r.result, false);
+});
+
+test('playback.prepare：流式就绪后注册 plan，第二次 prepare 命中缓存不再取流', async (t) => {
+  freshService(t);
+  const counter = injectResolver(t, {});
+  // 建计划本身由 streaming-playback.test.cjs 覆盖；这里只验 service 的编排：
+  // resolve → 准入 → 建计划 → 注册 → 二次命中。用 stub plan，避免真网。
+  const fakePlan = { size: 1000, memoryBytes: 200, fetchImpl: async () => { throw new Error('no fetch'); } };
+  const origBuild = streamingPlayback.tryCreateStreamingPlan;
+  streamingPlayback.tryCreateStreamingPlan = async () => ({ plan: fakePlan, error: null });
+  t.after(() => { streamingPlayback.tryCreateStreamingPlan = origBuild; });
+  const first = await service.call('playback.prepare', { vid: '123456' });
+  assert.equal(first.ok, true);
+  assert.equal(first.result.streaming.ready, true);
+  assert.equal(first.result.streaming.cached, false);
+  assert.equal(first.result.streaming.planKey, 'play:123456:auto');
+  assert.equal(first.result.streaming.memoryBytes, 200, '记账用 memoryBytes，不用整集大小');
+  assert.equal(counter.calls(), 1);
+  const second = await service.call('playback.prepare', { vid: '123456' });
+  assert.equal(second.ok, true);
+  assert.equal(second.result.streaming.ready, true);
+  assert.equal(second.result.streaming.cached, true, '第二次应命中缓存，直接续上');
+  assert.equal(counter.calls(), 1, '缓存命中时不应重新取流');
+  streamingPlayback.releaseStreamingPlan('play:123456:auto');
+});
+
+test('playback.prepare：建计划失败时回 whole-episode，错误写明原因', async (t) => {
+  freshService(t);
+  injectResolver(t, {});
+  const origBuild = streamingPlayback.tryCreateStreamingPlan;
+  streamingPlayback.tryCreateStreamingPlan = async () => ({ plan: null, error: { code: 'FETCH_FAILED', message: 'CDN 拉不到 moov' } });
+  t.after(() => { streamingPlayback.tryCreateStreamingPlan = origBuild; });
+  const r = await service.call('playback.prepare', { vid: '123456' });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.streaming.ready, false);
+  assert.equal(r.result.streaming.fallback, 'whole-episode');
+  assert.match(r.result.streaming.error, /FETCH_FAILED/);
+});
+
+test('playback.prefetch：只返回就绪状态，不返回 URL；失败只返回 {ok:false}', async (t) => {
+  freshService(t);
+  injectResolver(t, { resolve: fakeResolved({ codec: 'bytevc2', spadeA: null, contentKey: null }) });
+  const r = await service.call('playback.prefetch', { vid: '123456', seriesId: '111' });
+  assert.equal(r.ok, true, '预取本身成功调用（内容不可流式也只记 ready:false）');
+  assert.equal(r.result.ready, false);
+  assert.equal(r.result.vid, '123456');
+  assert.equal('url' in r.result, false, '预取不返回 URL，切集时再调 prepare');
+  injectResolver(t, { resolve: Object.assign(new Error('无片源'), { code: 'SOURCE_UNAVAILABLE' }) });
+  const failed = await service.call('playback.prefetch', { vid: '123456', seriesId: '111' });
+  assert.equal(failed.ok, false, '预取失败只返回 {ok:false}，不影响当前播放');
+  const ping = await service.call('core.ping');
+  assert.equal(ping.ok, true);
+});
+
+test('catalog.nextSeason：找到下一季给第 1 集；找不到返回 found:false', async (t) => {
+  freshService(t);
+  service.__setSeasonSearchForTests(async (keyword) => {
+    if (keyword === '某某剧') {
+      return { success: true, results: [
+        { series_id: '100001', series_title: '某某剧第2季' },
+        { series_id: '100002', series_title: '某某剧第3季' },
+      ] };
+    }
+    return { success: true, results: [] };
+  });
+  t.after(() => service.__setSeasonSearchForTests(null));
+  const found = await service.call('catalog.nextSeason', { seriesId: '100001', seriesTitle: '某某剧第2季' });
+  assert.equal(found.ok, true);
+  assert.equal(found.result.found, true);
+  assert.equal(found.result.nextSeriesId, '100002');
+  assert.equal(found.result.episodeIndex, 1);
+  const missing = await service.call('catalog.nextSeason', { seriesId: '100001', seriesTitle: '某某剧第9季' });
+  assert.equal(missing.ok, true);
+  assert.equal(missing.result.found, false, '找不到下一季时停在季末，别乱跳');
+  const bad = await service.call('catalog.nextSeason', { seriesId: 'abc', seriesTitle: '某某剧第2季' });
+  assert.equal(bad.ok, false);
 });

@@ -157,6 +157,28 @@ function resetPlaybackDevice() {
     lastNetworkFailure = undefined;
 }
 
+// ---- 每次签名换新随机设备身份（Phase 2，主通道 video_model 用）----
+// 写死的设备指纹会被服务端静默拉黑（HTTP 200 + 0 字节空包，不报任何错误码，
+// 外面看与“接口整体挂了”完全一样；调研报告 §0 第 3 条，miaoxiaohu 0.9.3 起
+// 每次签名生成新的随机设备身份）。本函数只生成随机身份，不发网络、不注册：
+// 生成的 device_id/iid 是未注册的随机值，服务端若只认注册身份会拒绝，
+// 届时取流链按原有回退继续走注册身份的环（app/detail、legacy 等），
+// 不会因为一次随机身份失败就整条链死掉。格式与服务端校验一致：
+// device_id/iid 为 1–30 位十进制数字串（含一位非零数字），cdid 为 UUID。
+function freshRandomIdentity() {
+    const numericId = () => {
+        // 19 位数字：首位 1–9 保证不以 0 开头且含非零数字，其余位随机。
+        let text = String(1 + Math.floor(Math.random() * 9));
+        for (let i = 1; i < 19; i++) text += String(Math.floor(Math.random() * 10));
+        return text;
+    };
+    return Object.freeze({
+        device_id: numericId(),
+        iid: numericId(),
+        cdid: crypto.randomUUID(),
+    });
+}
+
 // ---- 设备会话统计（[AppRequest] 诊断日志 1-1 用）----
 // 只读记账：不改注册/获取/重置行为。URL 里的 device_id/iid/cdid 与当前记账
 // 设备不一致时不记账（防止旧设备响应覆盖新设备身份）；设备换代时旧会话清零。
@@ -249,4 +271,4 @@ function getDeviceSessionSummary() {
     };
 }
 
-module.exports = { getPlaybackDevice, registerPlaybackDevice, resetPlaybackDevice, beginDeviceRequest, recordDeviceResponse, getDeviceSessionSummary };
+module.exports = { getPlaybackDevice, registerPlaybackDevice, resetPlaybackDevice, freshRandomIdentity, beginDeviceRequest, recordDeviceResponse, getDeviceSessionSummary };

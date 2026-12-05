@@ -782,6 +782,13 @@ async function createStreamingPlan(options) {
     encrypted,
     total, // 远端文件总字节
     size: outputSize, // 输出（已解密视角）总字节
+    // 流式条目实际内存占用（审计 3.0.2 第 5 项，Phase 2）：plan 只在内存里
+    // 留 moov + ftyp + 样本表（约 96 字节/样本的估算），绝不是整集大小。
+    // 在线缓存记账必须用 memoryBytes，不许用 size（size 是输出文件总字节，
+    // 拿它记账会把一个 moov + 64KB 探针的流式条目按整集大小扣预算）。
+    // 注意是估算值（样本表按条计），不是精确堆占用；精确值需要堆采样，
+    // 对缓存预算来说估算已足够（误差方向是略高估，偏保守）。
+    memoryBytes: ftypLen + moovOutLen + samplesByOutput.length * 96,
     durationSeconds,
     tracks: tracks.map((t) => ({
       index: t.index,
@@ -912,4 +919,5 @@ module.exports = {
   parseContentRange,
   StreamingProxyError,
   STREAMING_ERRORS,
+  TRANSPORT_SLICE_BYTES,
 };

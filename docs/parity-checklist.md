@@ -16,20 +16,20 @@
 
 | # | 能力 | 状态 | 证据 / 备注 |
 |---|------|------|-------------|
-| 1.1 | `video_model/v1/` + 顶层 `video_id` 主通道 | ⏳ 待补 | 引擎现用 `multi_video_model/v1/`（`app-source.js`），报告已判死；`parseModelVideo` 解析函数在 `hongguo.js`，取流入口待改（Phase 1 深度逆向） |
-| 1.2 | guoapp 回退链：无签名端点 | ⏳ 待补 |  |
+| 1.1 | `video_model/v1/` + 顶层 `video_id` 主通道 | 🟡 部分 | Phase 2 已接：`fetchVideoModelPlayUrl`（`app-source.js`）+ `stream-resolver.js` 编排主通道优先；响应包络未证实，按 4 种形状宽容解析，需真机真网验证；`multi_video_model/v1/` 死活三方冲突未决，只作回退候选 |
+| 1.2 | guoapp 回退链：无签名端点 | ✅ 已有 | 回退链整条在 `stream-resolver.js`（`hongguo.fetchPlayUrlSingle`：openhongguo → sdk → app → djapi → web），主通道失败时走 |
 | 1.3 | guoapp 回退链：X-Gorgon 签名 App API | 🟡 部分 | 签名函数在 `app-source.js` / `danmaku-sign.js`，未成回退环 |
 | 1.4 | 网页 `_ROUTER_DATA` 解析整部 `vid_list` | 🟡 部分 | `_ROUTER_DATA` 解析在 `catalog.js` |
-| 1.5 | 目录接口 `/reading/bookapi/directory/all_items/v/` 兜底 `vid_list` 混淆 | ⏳ 待补 |  |
+| 1.5 | 目录接口 `/reading/bookapi/directory/all_items/v/` 兜底 `vid_list` 混淆 | 🟡 部分 | Phase 2 已接：`fetchAppDirectoryEpisodeList`（`app-source.js`），`hongguo.js` 分集链 openhongguo → App 详情 → 目录接口 → 官网 → preload；请求形态未证实，需真机真网验证 |
 | 1.6 | 登录 cookie 通道 | ⏳ 待补 | 依赖扫码登录（§2） |
 | 1.7 | 匿名 360p 兜底 | ⏳ 待补 |  |
 | 1.8 | djapi 中继（第四环兜底，用户已定留着） | ✅ 已有 | `djapi-source.js` |
 | 1.9 | 网页明文直链 `novelquickapp.com/player/{sid}/{vid}` 并行兜底 | ⏳ 待补 |  |
 | 1.10 | openhongguo（Apache-2.0）作签名服务一环 | ✅ 已有 | `openhongguo-source.js` |
-| 1.11 | 签名双轨：本地 unidbg 优先 | ⏳ 待补 | 需 unidbg jar 跨平台接入（Phase 1 深度逆向） |
-| 1.12 | 签名双轨：连续 3 次取址失败切远程 | ⏳ 待补 |  |
-| 1.13 | 签名双轨：远程时并行探测本地、连续 2 次成功切回 | ⏳ 待补 |  |
-| 1.14 | 每次签名换新随机设备身份（防静默拉黑） | 🟡 部分 | `playback-device.js` 每次随机生成设备身份；与签名链路的绑定待核实 |
+| 1.11 | 签名双轨：本地 unidbg 优先 | 🟡 部分 | Phase 2：本地轨 = 现有纯 JS 签名器（Argus/Ladon + V5 Medusa/Helios），未接 unidbg jar（沙盒无 JDK/jar，记为后续步骤）；双轨状态机 `sign-track.js` 已接，本地优先 |
+| 1.12 | 签名双轨：连续 3 次取址失败切远程 | ✅ 已有 | `sign-track.js`（阈值 3）；远程未配置时留在本地，如实上报；`stream-resolver.js` 记账 |
+| 1.13 | 签名双轨：远程时并行探测本地、连续 2 次成功切回 | 🟡 部分 | `stream-resolver.js`：远程成功后做一次本地探测（全量取流、5 秒预算），连续 2 次成功切回；探测是成功后串行做、不是并行（避免双签竞争），行为等价 |
+| 1.14 | 每次签名换新随机设备身份（防静默拉黑） | ✅ 已有 | Phase 2：`playback-device.js` 加 `freshRandomIdentity()`，主通道每次尝试换新身份；测试已验每次 device_id 各不相同 |
 | 1.15 | 播放接口空响应递增冷却、倒计时、自动重试，冷却期零请求 | 🟡 部分 | 冷却逻辑在 `app-source.js` / `hongguo.js` / `openhongguo-source.js`；倒计时与 UI 提示待补 |
 
 ## 2. 内容（剧库）
@@ -85,11 +85,11 @@
 
 | # | 能力 | 状态 | 证据 / 备注 |
 |---|------|------|-------------|
-| 6.1 | 流式解密代理（逐样本解密、Range、不落盘、支持 seek，失败静默回落整集） | ✅ 已有 | `stream-decrypt-proxy.js` + `decrypt-worker.cjs` |
-| 6.2 | ByteVC2 集数自动重取 H.264 / H.265 可硬解档 | ✅ 已有 | `bytevc2.js`；ByteVC2 sidecar 不做（已定） |
+| 6.1 | 流式解密代理（逐样本解密、Range、不落盘、支持 seek，失败静默回落整集） | ✅ 已有 | `stream-decrypt-proxy.js` + `decrypt-worker.cjs`；Phase 2：`serveRange` 改按 512 KiB 切片流式供片（无 Range 不再整集 `Buffer.alloc`），`plan.memoryBytes` + `streamingMemoryBytes` 记账（审计第 5 项已修） |
+| 6.2 | ByteVC2 集数自动重取 H.264 / H.265 可硬解档 | ✅ 已有 | `bytevc2.js`；ByteVC2 sidecar 不做（已定）；Phase 2 修法②已落：无 librempeg 时 `isCodecPlayable('bytevc2')` 为 false，候选被过滤/降级；修法①（编 Windows 版 `librempeg.exe`）记为“待 Windows 构建步骤” |
 | 6.3 | 切集保上一集最后一帧直到新片源首帧上屏、不闪黑屏 | ⏳ 待补 | 播放器 UI 行为 |
-| 6.4 | 预缓存后续 2 集（下一集只准备首帧 / 少量数据） | 🟡 部分 | `streaming-playback.js` 有流式计划缓存；2 集预取策略待接 |
-| 6.5 | 编解码自适应（按显卡解码能力选路，硬解不了自动 H.264 兼容） | 🟡 部分 | `codec-capability.js` + `hardware-encoder.js` 在；选路策略待接 |
+| 6.4 | 预缓存后续 2 集（下一集只准备首帧 / 少量数据） | 🟡 部分 | 引擎侧已接：`playback.prefetch`（`service.js`，取流 + 建流式计划 + 注册进 plan 缓存，切集时 `playback.prepare` 命中缓存直接续上）；播放器侧待接：当前集开播后对后面 2 集各调一次（3.0.2 `Player.jsx` 的 `prepareNextEpisode` 逻辑），季末改调 `catalog.nextSeason` 做季末预取 |
+| 6.5 | 编解码自适应（按显卡解码能力选路，硬解不了自动 H.264 兼容） | 🟡 部分 | `codec-capability.js` + `hardware-encoder.js` 在；Phase 2：`isCodecPlayable`/`filterCodecCandidates` 已诚实反映 librempeg 有无（bytevc2）与 HEVC 能力标志；转码路径是用户主路径（无 HEVC 扩展），选路策略待播放 phase 接 |
 | 6.6 | 倍速 | ⏳ 待补 | 播放器 UI |
 | 6.7 | 画中画 / 小窗（480×320） | ⏳ 待补 | `floating-player-window.js` 未抄入 Phase 0 |
 | 6.8 | 全屏 / 独立播放页（视频铺满窗口、无顶栏、X 回剧库并暂停） | ⏳ 待补 | UI 定稿已定（§9.7 基线），待实现 |
@@ -123,13 +123,13 @@ Phase 0 只实现 `core.ping` 与 `cover.resolve` 两个动作验证通路，其
 |----------|----------|--------------|
 | `core.*` | 服务本身 | `core.ping` ✅ |
 | `cover.*` | §3 封面 | `cover.resolve` ✅（纯函数部分）；`cover.prefetch`、`cover.stats` 待补 |
-| `stream.*` | §1 取流 | 待补 |
-| `search.*` / `catalog.*` | §2 内容 | 待补 |
+| `stream.*` | §1 取流 | `stream.resolve` / `stream.routes` ✅（Phase 2） |
+| `search.*` / `catalog.*` | §2 内容 | `catalog.nextSeason` ✅（Phase 2）；其余待补 |
 | `library.*` | §2 历史 / 收藏 / 续播 | 待补 |
 | `account.*` | §2 登录 / 同步 | 待补 |
 | `danmaku.*` | §4 弹幕 | 待补 |
 | `download.*` | §5 下载 | 待补 |
-| `playback.*` | §6 播放 | 待补 |
+| `playback.*` | §6 播放 | `playback.prepare` / `playback.prefetch` / `playback.quality` ✅（Phase 2） |
 | `shell.*` | §7 壳层 | 待补 |
 | `observability.*` | §8 可观测 | 待补 |
 
