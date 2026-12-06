@@ -6,9 +6,10 @@ import useDialogKeyboard from './useDialogKeyboard';
 import PlayerControls from './PlayerControls';
 import SoftwareVideo from './SoftwareVideo';
 import { bindTouchHoldSpeed } from './touchHoldSpeed.mjs';
-import { sendWatchAspectRatio as reportVideoAspectRatio } from './watchAspectRatio.mjs';
+import { sendWatchAspectRatio as reportVideoAspectRatio, readVideoAspectRatio } from './watchAspectRatio.mjs';
 // 测试挂载桩可能不提供该模块：缺失时跳过比例上报，不影响播放。
 const sendVideoAspectRatio = typeof reportVideoAspectRatio === 'function' ? reportVideoAspectRatio : () => false;
+const readVideoRatio = typeof readVideoAspectRatio === 'function' ? readVideoAspectRatio : () => null;
 import CommentDanmaku, { useCommentDanmaku } from './CommentDanmaku';
 import OfficialDanmaku, { useOfficialDanmaku } from './OfficialDanmaku';
 import DanmakuPanel from './DanmakuPanel';
@@ -213,10 +214,18 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
     if (prevWatchModeRef.current && !watchMode) videoRef.current?.pause();
     prevWatchModeRef.current = watchMode;
   }, [watchMode]);
+  // 舞台按视频真实比例定形：metadata 读到 videoWidth/videoHeight 后把比例写到舞台的
+  // --video-aspect-ratio 上；没取到之前 CSS 用默认 9 / 16（短剧基本是竖屏）。
+  const applyVideoAspectRatio = (video) => {
+    if (readVideoRatio(video) === null) return false;
+    stageRef.current?.style.setProperty('--video-aspect-ratio', `${video.videoWidth} / ${video.videoHeight}`);
+    return true;
+  };
   // 进独立播放页时若视频已有画面尺寸，立即把比例交给主进程上锁；
   // 退出时主进程收到 watch-mode-changed 后自动解除。
   useEffect(() => {
     if (watchMode) sendVideoAspectRatio(videoRef.current);
+    if (watchMode) applyVideoAspectRatio(videoRef.current);
   }, [watchMode]);
   const activeRef = useRef(playbackActive);
   activeRef.current = playbackActive;
@@ -1676,6 +1685,7 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
     if (v.currentSrc && v.currentSrc !== videoSrc) return;
     // 切集/换源后 metadata 重新上报，主进程把窗口比例锁跟到新视频上。
     sendVideoAspectRatio(v);
+    applyVideoAspectRatio(v);
     // Software decoding emits only loadedmetadata while paused (no MediaStream is attached
     // before play), so onCanPlay never fires and the buffering overlay would block clicks.
     if (softwareDecode) setMediaBuffering(false);

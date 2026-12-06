@@ -6357,7 +6357,7 @@ ipcMain.handle('set-window-layout', async (event, mode) => {
     const current = win.getBounds();
     const area = screen.getDisplayMatching(current).workArea;
     const bounds = fitWindowBounds(mode, current, area, landscapeBounds);
-    win.setMinimumSize(Math.min(mode === 'portrait' ? 420 : 480, bounds.width), Math.min(mode === 'portrait' ? 560 : 320, bounds.height));
+    win.setMinimumSize(Math.min(mode === 'portrait' ? 300 : 300, bounds.width), Math.min(mode === 'portrait' ? 400 : 200, bounds.height));
     win.setBounds(bounds);
     windowLayout = mode;
     syncMainWindowScale();
@@ -6374,8 +6374,8 @@ function createWindow() {
   const options = {
     width: 1100,
     height: 750,
-    minWidth: 480,
-    minHeight: 320,
+    minWidth: 300,
+    minHeight: 200,
     ...(process.platform === 'darwin' ? restoreMainWindowBounds(store, screen) : {}),
     title: APP_TITLE,
     ...(process.platform === 'darwin' ? {
