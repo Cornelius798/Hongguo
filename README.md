@@ -1,10 +1,12 @@
+[简体中文](README.zh-CN.md)
+
 <div align="center">
 
-<img src="build/icon.png" width="128" alt="红果短剧图标">
+<img src="build/icon.png" width="128" alt="Hongguo icon">
 
-# 红果短剧 · Hongguo
+# Hongguo · Short Drama Player
 
-**为短剧而生的桌面播放器：发现、追剧、播放、下载、弹幕一体**
+**A desktop player built for short dramas: discover, follow, watch, download, and danmaku — all in one**
 
 [![GitHub release](https://img.shields.io/github/v/release/Cornelius798/Hongguo)](https://github.com/Cornelius798/Hongguo/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
@@ -13,124 +15,123 @@
 </div>
 
 > [!IMPORTANT]
-> 本项目为非官方第三方客户端，与红果短剧官方无关，仅供个人学习交流。
+> This is an unofficial third-party client, not affiliated with Hongguo's official service. For personal learning and communication only.
 
-## 当前版本 v1.0.5
+## Current version v1.0.5
 
-- 安装包文件名终于跟版本号一致了（`Hongguo-1.0.5-win-x64-portable.exe`）
-- 播放页窗口能拉得更小：竖屏最小 300×400，横屏最小 300×200
-- 播放页按视频真实比例居中显示：竖屏 9:16、宽屏 16:9 都铺满、不出黑边
+- The installer filename now matches the version number (`Hongguo-1.0.5-win-x64-portable.exe`)
+- The player window can be dragged smaller: portrait minimum 300×400, landscape minimum 300×200
+- The player stage centers the video at its real aspect ratio: portrait 9:16 and landscape 16:9 both fill the stage with no black bars
 
-## 下载
+## Download
 
-**[⬇️ 下载最新版（Windows 64 位，便携版）](https://github.com/Cornelius798/Hongguo/releases/download/v1.0.5/Hongguo-1.0.5-win-x64-portable.exe)**
+**[⬇️ Download the latest release (Windows 64-bit, portable)](https://github.com/Cornelius798/Hongguo/releases/download/v1.0.5/Hongguo-1.0.5-win-x64-portable.exe)**
 
-其他版本与历史版本见 [Releases](https://github.com/Cornelius798/Hongguo/releases) 页。
+See the [Releases](https://github.com/Cornelius798/Hongguo/releases) page for other and older versions.
 
-系统要求：Windows 10 / 11，64 位。
+System requirements: Windows 10 / 11, 64-bit.
 
-## 界面预览
+## Screenshots
 
-![播放页](docs/screenshots/playback.jpg)
+![Playback](docs/screenshots/playback.jpg)
 
-*播放页——竖屏视频居中播放，右侧选集栏随时切换，弹幕与选集同在一个 rail 里*
+*Playback — a portrait video centered on screen, with the episode panel on the right; danmaku and episode selection share one rail*
 
-| ![发现页](docs/screenshots/library.jpg) | ![剧集详情](docs/screenshots/detail.jpg) |
+| ![Browse](docs/screenshots/library.jpg) | ![Episode details](docs/screenshots/detail.jpg) |
 | :---: | :---: |
-| **发现页**——热播榜与分类海报墙，一眼找到想看的剧 | **剧集详情**——简介、选集、清晰度与下载，一页搞定 |
-| ![搜索](docs/screenshots/search.jpg) | ![下载管理](docs/screenshots/downloads.jpg) |
-| **搜索**——搜一个剧名，多来源结果，点一部查看全部剧集 | **下载管理**——批量下载、断点续传，进度与状态一目了然 |
+| **Browse** — trending charts and categorized poster walls, find something to watch at a glance | **Episode details** — synopsis, episode list, quality and downloads, all on one page |
+| ![Search](docs/screenshots/search.jpg) | ![Download manager](docs/screenshots/downloads.jpg) |
+| **Search** — search a title, get multi-source results, open any drama to see all its episodes | **Download manager** — batch downloads, resume support, progress and status at a glance |
 
-## 快速上手
+## Quick start
 
-1. 下载上面的便携版，双击运行。首次运行会在 exe 所在目录生成数据文件夹。
-2. 搜索想看的剧，点一集就播。
-3. 看完一集自动切下一集，一季播完自动找下一季续上。
-4. 想下载就点下载，断点续传，重启后自动续跑。
+1. Download the portable build above and double-click to run. On first launch, a data folder is created next to the exe.
+2. Search for a drama and click an episode to play.
+3. When an episode ends, the next one starts automatically; when a season ends, the next season continues automatically.
+4. To download, click download — downloads resume after interruption and pick up automatically after a restart.
 
-## 特性
+## Features
 
-- 🎬 **多路取源**：openhongguo → SDK → App → djapi → 网站，一路不通自动换下一路；出问题的线路会自动跳过一阵子再试，不用手动换源
-- ▶️ **流式解密播放**：边下边解边播，不用等整集下完；拖动 Seek 即时响应；链接过期自动重取
-- 🔍 **封面自动回填**：每季各自的海报，严格匹配、宁缺勿错；缺失的封面启动后自动回填
-- 📌 **无缝连播**：一集播完自动切下一集（提前预取），一季播完自动找下一季续上
-- 💬 **弹幕**：官方时间轴弹幕，行数、速度、不透明度可调，高赞优先；弹幕断了只丢弹幕，不影响播放
-- 📥 **下载**：批量下载、按集下载、断点续传、失败集单独重试；清晰度自选；整剧可合并导出为单个视频文件
-- 🖥️ **桌面原生壳**：左侧边栏、直角界面、琥珀主题；播放页按视频真实比例居中，窗口随便拉都不出黑边
-- 🔑 **登录可选**：不用登录、不用注册就能看；扫码登录后可用官方云端书架与官方历史记录
-- ⚡ **HEVC 自动安装**：首次启动缺 HEVC 时自动安装（微软官方安装包随程序附带，装不上也不阻塞启动、走转码兜底）
+- 🎬 **Multi-source fetching**: openhongguo → SDK → App → djapi → web. If one source fails, the next takes over automatically; a failing source is skipped for a while and retried later — no manual source switching
+- ▶️ **Streaming decryption playback**: decrypts while downloading, so playback starts without waiting for the whole episode; seeking responds instantly; expired links are refreshed automatically
+- 🔍 **Automatic cover backfill**: each season gets its own poster, strictly matched — a wrong cover is worse than a blank one; missing covers are backfilled automatically after launch
+- 📌 **Seamless autoplay**: the next episode starts automatically when one ends (prefetched in advance); the next season continues automatically when a season ends
+- 💬 **Danmaku**: official timeline danmaku, with adjustable rows, speed and opacity; top-voted comments first; if danmaku fails, only danmaku is lost — playback is unaffected
+- 📥 **Downloads**: batch and per-episode downloads, resumable, failed episodes retry individually; quality selectable; a whole drama can be exported as a single merged video file
+- 🖥️ **Native desktop shell**: left sidebar, square corners, amber theme; the player stage centers the video at its real aspect ratio, so dragging the window to any size leaves no black bars
+- 🔑 **Optional login**: watch without logging in or registering; scan a QR code to log in and use the official cloud bookshelf and watch history
+- ⚡ **Automatic HEVC install**: if HEVC is missing on first launch, it is installed automatically (the official Microsoft installer is bundled with the app; if installation fails, startup is not blocked and a transcoding fallback is used)
 
-## 快捷键
+## Keyboard shortcuts
 
-| 按键 | 操作 |
+| Key | Action |
 | --- | --- |
-| 空格 | 播放 / 暂停（长按临时 2 倍速） |
-| ← / → | 快退 / 快进 5 秒 |
-| ↑ / ↓ | 上一集 / 下一集 |
-| A | 切换连播 |
-| S / D | 减速 / 加速播放 |
-| F | 切换全屏 |
+| Space | Play / Pause (hold for temporary 2× speed) |
+| ← / → | Seek back / forward 5 seconds |
+| ↑ / ↓ | Previous / Next episode |
+| A | Toggle autoplay |
+| S / D | Slower / Faster playback |
+| F | Toggle fullscreen |
 
-快捷键可在设置里自定义。
+Shortcuts can be customized in Settings.
 
-## 常见问题
+## FAQ
 
-**杀毒软件报毒怎么办？**
-便携版不写注册表、不联网上传你的数据。如遇误报，可将程序所在文件夹加入杀毒软件白名单。
+**My antivirus flags it. What should I do?**
+The portable build writes nothing to the registry and uploads none of your data. If it is flagged, add the folder containing the program to your antivirus allowlist.
 
-**只有声音、没有画面怎么办？**
-一般是本机缺 HEVC 解码。程序首次启动缺 HEVC 时会自动安装；仍不行时会在播放页提示，改选 H.264 清晰度即可。
+**I hear audio but see no picture. What should I do?**
+This usually means the machine lacks HEVC decoding. The app installs HEVC automatically on first launch if it is missing; if it still does not work, the player will prompt you — switch to an H.264 quality.
 
-**封面不显示怎么办？**
-封面回填在启动后约 8 秒开始、按剧逐个回填，等一会儿就好。仍不显示可看日志：`%APPDATA%\hongguo-downloader\logs\cover-backfill-YYYY-MM-DD.log`。
+**Covers are not showing. What should I do?**
+Cover backfill starts about 8 seconds after launch and works through dramas one by one — give it a moment. If covers still do not appear, check the log: `%APPDATA%\hongguo-downloader\logs\cover-backfill-YYYY-MM-DD.log`.
 
-**数据存在哪？**
-只存在你自己的电脑上：exe 所在目录的数据文件夹（剧库、历史、收藏）与 `%APPDATA%\hongguo-downloader\logs\` 下的日志。删文件夹即干净。
+**Where is my data stored?**
+Only on your own computer: a data folder next to the exe (library, history, favorites) and logs under `%APPDATA%\hongguo-downloader\logs\`. Deleting the folder removes everything cleanly.
 
-**需要登录吗？**
-不用。打开即看；扫码登录是可选的，登录后可用官方云端书架与官方历史记录。
+**Do I need to log in?**
+No. Open and watch; QR-code login is optional, and unlocks the official cloud bookshelf and watch history after logging in.
 
-## 便携与隐私
+## Portable & privacy
 
-- **便携**：单个文件夹即全部，解压就能用；删掉文件夹就是卸载干净，不往 C 盘散写文件，不写注册表。
-- **没有远程控制点**：不拉取任何远程配置，不接受任何人远程改你的设置；协议配置随包内置基线并经签名校验，验签不过就不用。
-- **隐私**：不登录、不上传你的观看记录；所有数据只存本地。诊断日志不记 Cookie 值、签名与响应正文。
+- **Portable**: a single folder is the whole app — unzip and run; deleting the folder uninstalls it cleanly. Nothing is scattered onto the C: drive, and nothing is written to the registry.
+- **No remote control**: the app pulls no remote configuration and nobody can remotely change your settings; the bundled protocol configuration is signed, and if signature verification fails it is not used.
+- **Privacy**: no login, and your watch history is never uploaded; all data stays local. Diagnostic logs record no cookie values, signatures, or response bodies.
 
-## 致谢 / Acknowledgments
+## Acknowledgments
 
-红果短剧站在不少开源项目的工作之上，感谢每一位作者。括号里一句话说明借了什么；完整记录（含链接、借用方式、许可证、约束）见仓库根目录的 [ATTRIBUTIONS.md](ATTRIBUTIONS.md)。
+Hongguo stands on the work of many open-source projects — thanks to every author. The one-line note in parentheses says what was borrowed; the full record (links, how each was used, licenses, constraints) is in [ATTRIBUTIONS.md](ATTRIBUTIONS.md) at the repository root.
 
-- jackotom/hongguo-drama（fork 的起点，播放器的骨架）
-- beilunyang/openhongguo（首个取源环，匿名 SDK）
-- zfdang/hongguo-open-player（流式解密与诊断日志的设计思路）
-- ZainCheung/smovie（路由熔断、编解码自适应、协议配置格式与封面磁盘缓存的思路）
-- woshishiq1/drpys（纯 JS 签名与 Spade-A 的源头）
-- zhangbaio/hongguo（Spade-A 离线解包的验证真值）
-- N3urda/hongguoTV（Kotlin 签名与边播边解密的对照实现）
-- yangbin1322/hongguo-player（9:16 竖屏沉浸式刷剧的交互范式）
-- kiroswu/hongguo-shortdramabox（顶部导航 + 全幅内容的 UI 拓扑与封面降级链）
-- margbug01/MyDouyin（播放页右侧选集/弹幕抽屉）
-- zhaokangbo/hongguo-rust（榜单、刷剧流与弹幕透明度三档）
-- Minireel/HGhub（竖屏刷剧手势状态机参数）
-- yuchen0x1/hongguo-pc（命令面板、老板键与设置搜索）
-- songdx1019-star/hongguo-desktop-player（小窗与隐身模式的交互思路）
-- liangzai-kk/hongguo-short-drama-desktop（主题与选集细节的交互思路）
-- frostming/dsh-hongguo（滚轮调音量与胶囊提示）
-- sunnysky123/hongguo-web（下载进度卡片的交互思路）
-- tsukiyo-zero/hongguoTV（TV 遥控键位语义与跨季连播提示）
-- OOIUa/hongguo-android（三套主题与横屏全屏的交互思路）
-- skydeadpeng/hongguo-android-cast（控制条紧凑化的数值）
-- parallelpan/hongguo-downloader（下载任务系统的架构思想）
-- zhenyong97/hongguo-downloader（下载管理任务列表的思路）
-- dawei233/hongguo-drama（时间轴弹幕的实现）
-- wxyzh/ffmpeg-bvc2（ByteVC2 解码补丁的思路，已评估、暂未采用）
-- librempeg/librempeg（ByteVC2 解码的上游正本）
+- jackotom/hongguo-drama (the fork origin, the skeleton of the player)
+- beilunyang/openhongguo (the first source in the chain, an anonymous SDK)
+- zfdang/hongguo-open-player (the design of streaming decryption and diagnostic logging)
+- ZainCheung/smovie (ideas for route circuit breaking, codec adaptation, the protocol config format, and cover disk caching)
+- woshishiq1/drpys (the source of the pure-JS signing and Spade-A)
+- zhangbaio/hongguo (ground truth for Spade-A offline unpacking)
+- N3urda/hongguoTV (the reference implementation for Kotlin signing and decrypt-while-playing)
+- yangbin1322/hongguo-player (the interaction pattern for immersive 9:16 portrait binge-watching)
+- kiroswu/hongguo-shortdramabox (the UI topology of top navigation + full-width content, and the cover fallback chain)
+- margbug01/MyDouyin (the episode/danmaku drawer on the right of the player page)
+- zhaokangbo/hongguo-rust (charts, the binge-watch stream, and the three danmaku opacity levels)
+- Minireel/HGhub (gesture state machine parameters for portrait binge-watching)
+- yuchen0x1/hongguo-pc (command palette, boss key, and settings search)
+- songdx1019-star/hongguo-desktop-player (interaction ideas for the mini window and stealth mode)
+- liangzai-kk/hongguo-short-drama-desktop (interaction details for themes and episode selection)
+- frostming/dsh-hongguo (scroll-to-adjust-volume and the capsule tooltip)
+- sunnysky123/hongguo-web (interaction ideas for the download progress card)
+- tsukiyo-zero/hongguoTV (TV remote key semantics and cross-season autoplay hints)
+- OOIUa/hongguo-android (three themes and landscape fullscreen interaction)
+- skydeadpeng/hongguo-android-cast (the numbers for compacting the controls)
+- parallelpan/hongguo-downloader (the architecture of the download task system)
+- zhenyong97/hongguo-downloader (ideas for the download task list)
+- dawei233/hongguo-drama (the timeline danmaku implementation)
+- wxyzh/ffmpeg-bvc2 (ideas for the ByteVC2 decoding patch — evaluated, not adopted yet)
+- librempeg/librempeg (the upstream source of ByteVC2 decoding)
 
-## 许可证
+## License
 
-本项目遵循 GPL-3.0。第三方组件的许可证与源码提供义务见仓库根目录的
-`THIRD-PARTY-NOTICES.md`；借鉴档案见 `ATTRIBUTIONS.md`。
+This project is licensed under GPL-3.0. For third-party component licenses and source provision obligations, see `THIRD-PARTY-NOTICES.md` at the repository root; the borrowing record is in `ATTRIBUTIONS.md`.
 
 ---
 
-⭐ 如果对你有帮助，欢迎点个 Star。
+⭐ If this helps you, please give it a Star.
