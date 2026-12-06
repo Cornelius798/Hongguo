@@ -47,7 +47,7 @@ async function convertBytevc2({ executable, input, output, contentKey, duration,
   const release = await acquire(signal, cancelToken, getPriority);
   try {
     if (cancelled()) throw abortError();
-    let identity, reservation, ownsReservation = false;
+    let identity, reservation, ownsReservation = false, transcodeSucceeded = false;
     const checkOutput = async () => {
       await reservation.check();
     };
@@ -133,6 +133,7 @@ async function convertBytevc2({ executable, input, output, contentKey, duration,
           const size = (await fs.stat(output)).size;
           if (size >= maxBytes) throw Object.assign(new Error('本集转码后过大，请下载后播放'), { code: 'MEDIA_TOO_LARGE' });
           if (!size || seconds < duration - 1) throw new Error('ByteVC2 转码结果不完整，请重试本集');
+          transcodeSucceeded = true;
           return { codec: 'h264', size, ...metadata };
         } catch (error) {
           if (encoder === 'libx264' || cancelled()
@@ -152,8 +153,13 @@ async function convertBytevc2({ executable, input, output, contentKey, duration,
       if (ownsReservation) {
         try { await reservation?.close(); }
         catch (error) {
-          if (identity) await removeOwnedFile(output, identity).catch(() => {});
-          throw error;
+          if (transcodeSucceeded) {
+            // 转码已成功：close 失败只记日志，不把一次成功的转码抹成失败。
+            console.warn('[ByteVC2] 释放转码临时文件预留失败（转码已完成，不影响播放）:', error?.message || error);
+          } else {
+            if (identity) await removeOwnedFile(output, identity).catch(() => {});
+            throw error;
+          }
         }
       }
     }

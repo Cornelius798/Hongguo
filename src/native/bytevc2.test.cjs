@@ -238,7 +238,7 @@ test('conversion never overwrites an existing output', async t => {
   assert.equal(fs.readFileSync(f.output, 'utf8'), 'keep'); assert.equal(f.calls.length, 0);
 });
 
-test('output reservation is owned before writing and a failed final close removes it', async t => {
+test('a failed final close after a successful conversion only logs and keeps the output', async t => {
   const f = fixture(t), promises = require('node:fs/promises'), open = promises.open;
   let identity;
   mock.method(promises, 'open', async (...args) => {
@@ -247,9 +247,10 @@ test('output reservation is owned before writing and a failed final close remove
       await file.close(); throw Object.assign(new Error('fixture close failure'), { code: 'EIO' });
     } };
   });
-  await assert.rejects(f.run({ onOutputCreated: stat => { identity = stat; } }), error => error.code === 'EIO');
+  const result = await f.run({ onOutputCreated: stat => { identity = stat; } });
   assert.ok(identity?.isFile(), 'the exclusive creation must establish cleanup ownership');
-  assert.equal(fs.existsSync(f.output), false, 'failed close must not leave an owned reservation');
+  assert.equal(result.codec, 'h264', 'a close failure after success must not mask the completed transcode');
+  assert.equal(fs.existsSync(f.output), true, 'the completed output must be kept');
   assert.equal(f.calls.length, 1);
 });
 

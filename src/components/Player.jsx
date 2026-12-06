@@ -532,6 +532,7 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
       fallbackRef.current = null;
       return;
     }
+    let key = null;
     try {
       const data = await loadDetail(intent.seriesId);
       if (!isCurrentFallback(intent)) return;
@@ -544,7 +545,7 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
         setWaitingFor(null); setPlaybackFailure(localPlaybackError(latest, intent.seriesId));
         return;
       }
-      const key = `${intent.selection}:${intent.seriesId}:${intent.vid}`;
+      key = `${intent.selection}:${intent.seriesId}:${intent.vid}`;
       if (latest.taskId && ['pending', 'downloading'].includes(latest.status)) {
         intent.submitting = false;
         setPlaybackFailure(''); setWaitingFor(intent.vidIndex);
@@ -569,6 +570,9 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
       if (!isCurrentFallback(intent)) return;
       intent.submitting = false;
       fallbackRef.current = null;
+      // 下载加入失败时也要释放本次尝试的标记，否则下次重试一进来就因
+      // fallbackAttemptRef === key 被直接拦掉，再也进不去下载。
+      if (key && fallbackAttemptRef.current === key) fallbackAttemptRef.current = null;
       setWaitingFor(null); setPlaybackFailure(`${message}；${error.message}`);
     }
   }, [currentPosition, resetPlayback, loadDetail, isCurrentFallback, usableLocal, resumeLocal, localPlaybackError]);

@@ -11,9 +11,12 @@
  *   为准，下次请求用 content-range 的 total 校验，不一致就丢弃重下。
  * - 失败时保留现场：优先硬链接（同一卷内瞬间完成，进程被杀也不丢），
  *   跨卷失败时退回复制；成功后删除续传文件。
- * - 安全边界：只在能校验 total（store 里有 totalBytes）时续传；total
- *   未知、偏移量 >= total、文件大小与 store 记录对不上，一律丢弃重下，
- *   绝不把来路不明的字节拼进文件；最终还有 ffprobe 解码校验兜底。
+ * - 安全边界：total 已知时必须能校验（偏移量 < total、文件大小与 store
+ *   记录对得上），否则丢弃重下；total 未知（重试新建的 store 任务还没
+ *   total）时仍允许续传——因为重试靠的就是这份前缀接着下——但 total 由下
+ *   次请求的 content-range 再确认（起点须等于偏移量、total 须大于偏移量
+ *   且与已知 total 一致），最终还有 ffprobe 解码校验兜底，绝不把来路不
+ *   明的字节拼进文件。
  * - 本模块是纯函数 + fs，不碰 Electron、不碰 store，方便单测。
  */
 'use strict';
@@ -65,16 +68,18 @@ function readResumeState({ resumePath, downloadedBytes, totalBytes } = {}) {
   return { offset: size, total };
 }
 
-// 校验 Range 响应的 content-range：起点须等于 offset；total 须大于 offset
-// （否则没有可续传的余量）；total 已知（expectedTotal > 0）时还须与期望 total
-// 一致。返回解析出的 total，校验失败返回 null（调用方丢弃续传、重下）。
+// 校验 Range 响应的 content-range：起点须等于 offset；end 须在 [start, total)
+// 内（终点不能越过文件末尾）；total 须大于 offset（否则没有可续传的余量）；
+// total 已知（expectedTotal > 0）时还须与期望 total 一致。返回解析出的 total，
+// 校验失败返回 null（调用方丢弃续传、重下）。
 function parseResumeContentRange(contentRange, offset, expectedTotal) {
   if (typeof contentRange !== 'string') return null;
   const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange.trim());
   if (!m) return null;
   const start = Number(m[1]);
+  const end = Number(m[2]);
   const total = Number(m[3]);
-  if (start !== offset || total <= offset) return null;
+  if (start !== offset || end < start || end >= total || total <= offset) return null;
   if (expectedTotal > 0 && total !== expectedTotal) return null;
   return total;
 }

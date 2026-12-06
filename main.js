@@ -1299,8 +1299,9 @@ async function executeHongguoDownload(task) {
       notifyQuality(Math.min(Number(playInfo.width), Number(playInfo.height)));
       // Phase 4（2-4 收尾）：断点续传——读上次失败时留下的加密前缀。偏移量以
       // 续传文件实际大小为准，store 的 totalBytes 只作校验；对不上的现场
-      // （total 未知、已完整、文件比记录还大）直接清掉，下次从头下。HLS 走
-      // prepareHlsFile（分段自己管），不走这条路。
+      // （已完整、文件比记录还大）直接清掉，下次从头下；total 未知（重试新建
+      // 的 store 任务还没 total）时仍可续传，total 由下次请求的 content-range
+      // 再确认。HLS 走 prepareHlsFile（分段自己管），不走这条路。
       const storeTaskForResume = temporary?.taskId && downloadTaskStore
         ? safeStoreCall(() => downloadTaskStore.getTask(temporary.taskId), '读续传偏移') : null;
       let resumeState = downloadResume.readResumeState({ resumePath, downloadedBytes: storeTaskForResume?.downloadedBytes, totalBytes: storeTaskForResume?.totalBytes });
@@ -3896,7 +3897,7 @@ async function withMediaRecovery(vid, seriesId, options, consume) {
         cancelled();
         transfers++;
         try {
-          const value = await consume(candidate);
+          const value = await consume(candidate, controller.signal);
           cancelled();
           return value;
         } catch (error) {
@@ -4293,8 +4294,10 @@ async function decryptContentKeyFile(input, output, contentKey, { signal, cancel
 
 /** Encrypted sources and compatibility transcoding still require the complete MP4. */
 async function fetchDecryptedEpisode(vid, onProgress, seriesId, playInfo, signal, maxBytes = ONLINE_MAX_BYTES, force = false, quality = 'auto', contentType = '') {
-  return withMediaRecovery(vid, seriesId, { playInfo, signal, force, quality, content_type: contentType }, candidate =>
-    fetchDecryptedEpisodeOnce(vid, onProgress, seriesId, candidate, signal, maxBytes));
+  // 取流/转码用 withMediaRecovery 内部的 signal：它同时响应调用方的 signal
+  // 与 cancelToken，取消才能真正中断正在跑的取流/转码。
+  return withMediaRecovery(vid, seriesId, { playInfo, signal, force, quality, content_type: contentType }, (candidate, recoverySignal) =>
+    fetchDecryptedEpisodeOnce(vid, onProgress, seriesId, candidate, recoverySignal, maxBytes));
 }
 
 async function fetchDecryptedEpisodeOnce(vid, onProgress, seriesId, playInfo, signal, maxBytes = ONLINE_MAX_BYTES) {
@@ -4861,10 +4864,10 @@ async function transcodeForPlayback(payload, job = { controller: new AbortContro
       else {
         const playInfo = /^(custom|reelshort|dramabox):/.test(String(vid)) ? await hongguo.fetchPlayUrlSingle(String(vid),seriesId,{force:!!force,quality}) : null;
         tmpInput = path.join(getCompatDir(), `.tmp_${randomUUID()}.mp4`);
-        if (playInfo) await withMediaRecovery(vid,seriesId,{playInfo,signal,quality},async candidate => {
-          if (candidate.format === 'hls') await prepareHlsFile(candidate,tmpInput,{signal});
+        if (playInfo) await withMediaRecovery(vid,seriesId,{playInfo,signal,quality},async (candidate, recoverySignal) => {
+          if (candidate.format === 'hls') await prepareHlsFile(candidate,tmpInput,{signal: recoverySignal});
           else {
-            const buf = await fetchDecryptedEpisodeOnce(String(vid),()=>{},seriesId,candidate,signal);
+            const buf = await fetchDecryptedEpisodeOnce(String(vid),()=>{},seriesId,candidate,recoverySignal);
             checkCancelled(); fs.writeFileSync(tmpInput,buf);
           }
         });

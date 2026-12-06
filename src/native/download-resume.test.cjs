@@ -90,6 +90,9 @@ test('parseResumeContentRange：起点/total 有一个对不上就返回 null', 
   assert.equal(parseResumeContentRange('bytes 1000-4999/4999', 1000, 5000), null);
   // total <= offset：没有可续传的余量
   assert.equal(parseResumeContentRange('bytes 1000-1000/1000', 1000, 0), null);
+  // end 越界 / 倒置也返回 null
+  assert.equal(parseResumeContentRange('bytes 1000-5000/5000', 1000, 5000), null);
+  assert.equal(parseResumeContentRange('bytes 1000-999/5000', 1000, 5000), null);
   assert.equal(parseResumeContentRange('bytes 1000-4999/*', 1000, 5000), null);
   assert.equal(parseResumeContentRange(null, 1000, 5000), null);
   assert.equal(parseResumeContentRange('garbage', 1000, 5000), null);
