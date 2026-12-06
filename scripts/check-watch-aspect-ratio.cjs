@@ -32,12 +32,13 @@ class FakeWindow extends EventEmitter {
 }
 
 const trustedUrl = 'file:///trusted/index.html';
-function fixture({ workArea = { x: 0, y: 0, width: 1920, height: 1040 }, bounds } = {}) {
+function fixture({ workArea = { x: 0, y: 0, width: 1920, height: 1040 }, bounds, isEnabled } = {}) {
   const mainWindow = new FakeWindow(bounds);
   mainWindow.url = trustedUrl;
-  attachWatchAspectRatio(mainWindow, {
+  const api = attachWatchAspectRatio(mainWindow, {
     screen: { getDisplayMatching: () => ({ workArea }) },
     isTrustedUrl: url => url === trustedUrl,
+    ...(isEnabled !== undefined ? { isEnabled } : {}),
   });
   const send = (channel, value, overrides = {}) => mainWindow.webContents.emit('ipc-message', {
     sender: mainWindow.webContents, senderFrame: mainWindow.webContents.mainFrame, ...overrides,
@@ -45,6 +46,7 @@ function fixture({ workArea = { x: 0, y: 0, width: 1920, height: 1040 }, bounds 
   return {
     mainWindow,
     send,
+    api,
     setWatchMode: enabled => send('watch-mode-changed', enabled),
     setRatio: (width, height) => send('watch-aspect-ratio', { width, height }),
   };
@@ -156,13 +158,45 @@ function fixture({ workArea = { x: 0, y: 0, width: 1920, height: 1040 }, bounds 
     assert.equal(mainWindow.aspectCalls.at(-1), 720 / 1280);
     assert.equal(mainWindow.boundsCalls.length, 1, 'only the enter-watch resize may have happened');
   });
-  await check('resize respects the 480x320 minimum window size', async () => {
-    const { mainWindow, setRatio, setWatchMode } = fixture({ bounds: { x: 0, y: 0, width: 500, height: 500 } });
+  await check('resize respects the 300x200 minimum window size', async () => {
+    const { mainWindow, setRatio, setWatchMode } = fixture({ bounds: { x: 0, y: 0, width: 300, height: 300 } });
     setRatio(1920, 1080);
     setWatchMode(true);
     const next = mainWindow.boundsCalls.at(-1)[1];
-    assert.equal(next.height, 320, '16:9 at 500 wide would be 281 tall, below the 320 minimum');
-    assert.equal(next.width, 569, 'width grows to satisfy both the minimum height and the ratio');
+    assert.equal(next.height, 200, '16:9 at 300 wide would be 169 tall, below the 200 minimum');
+    assert.equal(next.width, 356, 'width grows to satisfy both the minimum height and the ratio');
+  });
+  await check('disabled at attach: entering watch mode locks nothing and restores nothing', async () => {
+    const { mainWindow, setRatio, setWatchMode, api } = fixture({ isEnabled: () => false });
+    assert.equal(typeof api, 'function');
+    assert.equal(typeof api.setEnabled, 'function');
+    setRatio(1920, 1080);
+    setWatchMode(true);
+    assert.deepEqual(mainWindow.aspectCalls, []);
+    assert.deepEqual(mainWindow.boundsCalls, []);
+    setWatchMode(false);
+    assert.deepEqual(mainWindow.aspectCalls, []);
+    assert.deepEqual(mainWindow.boundsCalls, [], 'nothing saved, nothing restored when disabled');
+  });
+  await check('setEnabled(false) mid-watch clears the lock without resizing', async () => {
+    const { mainWindow, setRatio, setWatchMode, api } = fixture({ bounds: { x: 100, y: 100, width: 1100, height: 750 } });
+    setRatio(1920, 1080);
+    setWatchMode(true);
+    assert.equal(mainWindow.aspectCalls.at(-1), 16 / 9);
+    api.setEnabled(false);
+    assert.equal(mainWindow.aspectCalls.at(-1), 0, 'lock cleared on disable');
+    const resizes = mainWindow.boundsCalls.length;
+    setWatchMode(false);
+    assert.equal(mainWindow.boundsCalls.length, resizes + 1, 'exiting still restores the pre-entry bounds');
+  });
+  await check('setEnabled(true) mid-watch re-applies the lock and resizes', async () => {
+    const { mainWindow, setRatio, setWatchMode, api } = fixture({ isEnabled: () => false });
+    setRatio(1920, 1080);
+    setWatchMode(true);
+    assert.deepEqual(mainWindow.aspectCalls, []);
+    api.setEnabled(true);
+    assert.equal(mainWindow.aspectCalls.at(-1), 16 / 9, 'lock applies on enable');
+    assert.equal(mainWindow.boundsCalls.length, 1, 'window resizes to the ratio on enable');
   });
   await check('resize stays inside the display work area', async () => {
     const { mainWindow, setRatio, setWatchMode } = fixture({

@@ -146,6 +146,7 @@ const castFileRefs = new Map();
 const localFileReaders = new Map();
 let castBusy = false;
 let mainWindow = null;
+let watchAspectRatioApi = null; // 播放页窗口比例锁控制句柄（带 setEnabled，可运行时开关）
 let appUpdateInstaller = null;
 let appUpdater = null;
 let updateDownloadGeneration = 0;
@@ -356,6 +357,9 @@ function getDefaultSettings() {
     // 2-1 流式解密播放：加密片源边下边解边播；关掉回到整集下载解密模式。
     streaming_enabled: true,
     cache_next_episode: true,
+    // 窗口跟随视频比例（mpv keepaspect-window / VLC qt-video-autoresize 同款）：
+    // 播放页按当前视频比例锁定窗口形状，拖边框只改大小不改形状；关掉后窗口可自由拉伸。
+    follow_video_aspect_ratio: true,
     picture_in_picture_mode: 'custom',
     stealth_wake_region: { ...DEFAULT_STEALTH_WAKE_REGION },
     app_updates_enabled: false, // 更新检查已移除：私库 releases API 未授权返回 404，version.json 也已删除，永远查不到新版。
@@ -5419,7 +5423,7 @@ ipcMain.handle('select-folder', async () => {
   return result.filePaths[0];
 });
 
-const SETTINGS_KEYS = ['root', 'name_format', 'max_concurrent', 'download_quality', 'download_metadata', 'export_text', 'auto_delete_watched', 'compat_mode', 'fast_conversion', 'streaming_enabled', 'cache_next_episode', 'playback_source_order', 'picture_in_picture_mode', 'stealth_wake_region', 'show_danmaku_controls', 'app_updates_enabled', 'watch_updates_enabled', 'watch_sequels_enabled', 'watch_notifications_enabled', 'search_app_enabled', 'app_request_log_enabled', 'proxy_enabled', 'proxy_mode', 'proxy_host', 'proxy_port', 'proxy_username', 'proxy_password'];
+const SETTINGS_KEYS = ['root', 'name_format', 'max_concurrent', 'download_quality', 'download_metadata', 'export_text', 'auto_delete_watched', 'compat_mode', 'fast_conversion', 'streaming_enabled', 'cache_next_episode', 'follow_video_aspect_ratio', 'playback_source_order', 'picture_in_picture_mode', 'stealth_wake_region', 'show_danmaku_controls', 'app_updates_enabled', 'watch_updates_enabled', 'watch_sequels_enabled', 'watch_notifications_enabled', 'search_app_enabled', 'app_request_log_enabled', 'proxy_enabled', 'proxy_mode', 'proxy_host', 'proxy_port', 'proxy_username', 'proxy_password'];
 
 function normalizeTextExportKinds(value) {
   return { danmaku: value?.danmaku === true, comments: value?.comments === true, reviews: value?.reviews === true };
@@ -5531,6 +5535,8 @@ async function saveSettings(settings) {
       throw error;
     }
     invalidateSeriesProgress();
+    // “窗口跟随视频比例”开关运行时同步：播放页内关掉即解除比例锁、打开即重新上锁。
+    try { watchAspectRatioApi?.setEnabled?.(latest.follow_video_aspect_ratio !== false); } catch (_) {}
     if (merged.app_updates_enabled === false) { updateDownloadGeneration++; appUpdateInstaller?.cancel(); }
     if (wasCheckingUpdates !== (merged.app_updates_enabled !== false)) {
       sendToRenderer('app-update-preference', merged.app_updates_enabled !== false);
@@ -6463,12 +6469,15 @@ function createWindow() {
     onRequestQuit: () => app.quit(),
   });
   // 播放页窗口比例锁：按当前视频比例锁住窗口形状，退出播放页即解除。
-  attachWatchAspectRatio(mainWindow, {
+  // 开关读“窗口跟随视频比例”设置（默认开）；设置页保存后由 saveSettings 同步。
+  watchAspectRatioApi = attachWatchAspectRatio(mainWindow, {
     isTrustedUrl: rendererSecurity.isTrustedUrl,
     screen,
+    isEnabled: () => getCurrentSettings().follow_video_aspect_ratio !== false,
   });
   mainWindow.on('closed', () => {
     stealth.dispose();
+    watchAspectRatioApi = null;
     if (process.platform === 'darwin' && !contents.isDestroyed()) contents.destroy();
     mediaAccess.clear();
     clearOnlineCache();

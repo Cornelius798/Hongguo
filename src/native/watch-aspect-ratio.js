@@ -8,12 +8,13 @@
 // 进播放页前记下主界面窗口的尺寸与位置，点 X 回主界面时恢复原样
 // （播放页拉大拉小都不影响主界面）；全屏/最大化时不记不恢复。
 // 全屏/最大化时只记比例不改尺寸（Electron 在全屏下忽略比例锁）；
-// 最小尺寸 480×320 照常生效（Electron 会同时满足最小尺寸与比例）。
+// 最小尺寸 300×200 照常生效（Electron 会同时满足最小尺寸与比例，
+// 与 v1.0.5 的窗口下限一致：竖屏 300×400、横屏 300×200）。
 const MAX_DIMENSION = 32768;
 const MIN_RATIO = 0.1;
 const MAX_RATIO = 10;
-const MIN_CONTENT_WIDTH = 480;
-const MIN_CONTENT_HEIGHT = 320;
+const MIN_CONTENT_WIDTH = 300;
+const MIN_CONTENT_HEIGHT = 200;
 const RATIO_EPSILON = 0.005;
 
 function validSize(size) {
@@ -36,19 +37,25 @@ function sameRatio(a, b) {
   return a !== null && b !== null && Math.abs(a - b) <= RATIO_EPSILON * b;
 }
 
-function attachWatchAspectRatio(mainWindow, { isTrustedUrl, screen } = {}) {
+function attachWatchAspectRatio(mainWindow, { isTrustedUrl, screen, isEnabled } = {}) {
   // 比例锁是体验增强，绝不能因为窗口不支持 setAspectRatio（个别 BaseWindow
   // 形态或测试替身）就阻断窗口创建：不支持时静默跳过，只记一条警告。
   if (!mainWindow || typeof mainWindow.setAspectRatio !== 'function'
     || !mainWindow.webContents || typeof mainWindow.webContents.on !== 'function') {
     try { console.warn('[WatchAspect] 当前窗口不支持比例锁，已跳过'); } catch { /* 日志失败不影响启动 */ }
-    return () => {};
+    const noop = () => {};
+    noop.setEnabled = () => {};
+    return noop;
   }
   const contents = mainWindow.webContents;
   let inWatchMode = false;
   let ratio = null;
   let appliedRatio = null;
   let detached = false;
+  // “窗口跟随视频比例”设置（默认开）：关掉后不加锁、不记不恢复窗口尺寸，
+  // 用户可在播放页自由拉伸窗口。isEnabled 不传时默认开，保持旧行为。
+  let enabled = true;
+  try { enabled = typeof isEnabled === 'function' ? isEnabled() !== false : true; } catch { enabled = true; }
   // 进播放页前的主界面窗口尺寸与位置；退出播放页时恢复到这里。
   let savedBounds = null;
 
@@ -147,7 +154,7 @@ function attachWatchAspectRatio(mainWindow, { isTrustedUrl, screen } = {}) {
   }
 
   function applyLock() {
-    if (!inWatchMode || ratio === null) return false;
+    if (!enabled || !inWatchMode || ratio === null) return false;
     if (sameRatio(appliedRatio, ratio)) return false;
     if (!setLock(ratio)) return false;
     resizeToRatio(ratio);
@@ -159,11 +166,22 @@ function attachWatchAspectRatio(mainWindow, { isTrustedUrl, screen } = {}) {
     return setLock(0);
   }
 
+  // 设置开关运行时切换：关掉时只解除比例锁、不恢复窗口尺寸（用户还在播放页，
+  // 窗口留在当前大小自由拉伸）；打开时若正在播放页、比例已知，立即重新上锁。
+  function setEnabled(value) {
+    enabled = value !== false;
+    if (detached || mainWindow.isDestroyed?.()) return false;
+    if (!enabled) return clearLock();
+    return applyLock();
+  }
+
   const onIpcMessage = (event, channel, value) => {
     if (!trusted(event)) return;
     if (channel === 'watch-mode-changed') {
       if (typeof value !== 'boolean') return;
-      if (value && !inWatchMode) saveBounds();
+      // 关掉跟随比例时不记主界面尺寸：退出播放页也不恢复，用户在播放页
+      // 自由拉伸后的窗口尺寸原样保留。
+      if (value && !inWatchMode && enabled) saveBounds();
       inWatchMode = value;
       if (inWatchMode) applyLock();
       else { clearLock(); restoreBounds(); }
@@ -182,6 +200,7 @@ function attachWatchAspectRatio(mainWindow, { isTrustedUrl, screen } = {}) {
     detached = true;
     contents.removeListener?.('ipc-message', onIpcMessage);
   };
+  detach.setEnabled = setEnabled;
   mainWindow.once?.('closed', detach);
   return detach;
 }
