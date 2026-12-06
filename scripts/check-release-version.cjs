@@ -22,7 +22,7 @@ for (const flags of [{ prerelease: true }, { draft: true }]) {
 }
 const pkg = require('../package.json');
 const lock = require('../package-lock.json');
-assert.equal(pkg.version, '1.0.6', 'Current source release target must be 1.0.6');
+assert.equal(pkg.version, '1.0.7', 'Current source release target must be 1.0.7');
 assert.equal(pkg.build.buildVersion, '8.5.1', 'Current desktop build target must be 8.5.1');
 assert.equal(lock.version, pkg.version, 'Lockfile version must match the release');
 assert.equal(lock.packages[''].version, pkg.version, 'Lockfile root package must match the release');
