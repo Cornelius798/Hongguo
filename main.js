@@ -675,6 +675,38 @@ function upsertSeriesRegistry(data) {
   return seriesRegistry.find(item => String(item.series_id) === sid);
 }
 
+/**
+ * 启动/进入剧库时的封面兜底：对没有可用封面的剧集，按 series_id 直接取详情页
+ * 的 series_cover 写回档案。不走标题搜索，避免多季剧匹配不上导致整库空白。
+ * 串行 + 每部间隔 300ms，最多 20 部，失败静默（下次启动再试）。
+ */
+let coverBackfillRunning = false;
+function usableCoverUrl(url) {
+  return typeof url === 'string' && /^https:\/\//i.test(url) && !/\.heic($|[?#])/i.test(url);
+}
+async function backfillSeriesCovers(limit = 20) {
+  if (coverBackfillRunning) return;
+  coverBackfillRunning = true;
+  try {
+    const targets = seriesRegistry.filter(s => !s.dismissed && !usableCoverUrl(s.cover)).slice(0, limit);
+    for (const entry of targets) {
+      try {
+        const data = await hongguo.fetchEpisodeList(String(entry.series_id));
+        const cover = usableCoverUrl(data && data.cover) ? data.cover : '';
+        if (cover && cover !== entry.cover) {
+          entry.cover = cover;
+          saveSeriesRegistry();
+          sendToRenderer('series-cover-updated', { seriesId: String(entry.series_id), cover });
+          sendToRenderer('watch-history-updated', {});
+        }
+      } catch (_) { /* 单部失败不影响其它 */ }
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+  } finally {
+    coverBackfillRunning = false;
+  }
+}
+
 /** 剧库可见的短剧（过滤掉被用户移除的） */
 function visibleSeries() {
   return seriesRegistry.filter((s) => !s.dismissed);
@@ -2219,6 +2251,7 @@ ipcMain.handle('search-window-show', async (event, visible, sourceUrl) => {
 
 // 已登记的短剧档案（不含被用户移除的）
 ipcMain.handle('get-series-list', async (event, options) => {
+  backfillSeriesCovers().catch(() => {});
   const list = visibleSeries();
   // 合并候选与实际合并共用磁盘检查，不能把在线播放档案当成已下载。
   return options?.downloadedOnly === true
@@ -6425,6 +6458,7 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
     }
     loadDownloadTasks();
     loadSeriesRegistry();
+    setTimeout(() => { backfillSeriesCovers().catch(() => {}); }, 8000);
     try { rebuildSeriesRegistryFromTasks(); } catch (_) { /* storage-error reports the failed write when the window opens. */ }
     // 外置盘或网络盘可能阻塞同步扫描；分集访问按需查找，下载管理保留手动补登记。
     loadMergeTasks();

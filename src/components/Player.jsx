@@ -444,6 +444,16 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
     window.electronAPI.updateWatchHistoryCover?.(seriesId, url)?.catch(() => {});
   }, []);
 
+  // 主进程后台补封面后实时刷新剧库卡片
+  useEffect(() => {
+    const off = window.electronAPI.onSeriesCoverUpdated?.((payload) => {
+      if (!payload?.seriesId || !payload?.cover) return;
+      setSeriesList(current => current.map(item => String(item.series_id) === String(payload.seriesId)
+        ? { ...item, cover: payload.cover } : item));
+    });
+    return () => { if (typeof off === 'function') off(); };
+  }, []);
+
   // 载入某剧的分集状态
   const loadDetail = useCallback(async (seriesId) => {
     if (!seriesId) return null;
