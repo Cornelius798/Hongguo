@@ -1,4 +1,4 @@
-import { Buffer } from 'buffer/';
+import { Buffer } from 'buffer';
 let sequence = 0;
 const pending = new Map();
 globalThis.__nativeProgress = (id, received, total) => {

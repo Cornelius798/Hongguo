@@ -1,4 +1,4 @@
-import { Buffer } from 'buffer/';
+import { Buffer } from 'buffer';
 
 export const randomBytes = n => Buffer.from(Native.random(n), 'base64');
 export function randomUUID() {

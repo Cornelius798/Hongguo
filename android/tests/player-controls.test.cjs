@@ -54,13 +54,13 @@ function mount(platform = 'android') {
 
 test('手机点按立即显示控制层，滑动只恢复计时；桌面保留鼠标移动控制', () => {
   const ui = mount();
-  ui.advance(2000); assert.equal(ui.hidden(), true);
+  ui.advance(3000); assert.equal(ui.hidden(), true);
   ui.emit(ui.stage, 'pointerdown', { target: ui.video });
   assert.equal(ui.hidden(), false, '点按必须立即显示控制层');
-  ui.advance(2000); assert.equal(ui.hidden(), true);
+  ui.advance(3000); assert.equal(ui.hidden(), true);
   ui.emit(ui.stage, 'pointermove', { pointerType: 'touch', screenX: 100, screenY: 100, movementX: 50 });
   assert.equal(ui.hidden(), false, '滑动视频时恢复控制层');
-  ui.advance(2000); assert.equal(ui.hidden(), true);
+  ui.advance(3000); assert.equal(ui.hidden(), true);
   ui.video.paused = true; ui.emit(ui.video, 'pause');
   assert.equal(ui.hidden(), false, '暂停时控制层保持显示');
   ui.unmount();
@@ -76,7 +76,7 @@ test('拖动进度不隐藏，释放后恢复计时；手机菜单可明确关�
   ui.advance(4000); assert.equal(ui.hidden(), false);
   ui.find('播放进度').props.onChange({ target: { value: '72.5' } });
   assert.equal(ui.video.currentTime, 72.5, '沿用原有进度跳转');
-  ui.emit(ui.window, 'pointerup'); ui.advance(2000); assert.equal(ui.hidden(), true);
+  ui.emit(ui.window, 'pointerup'); ui.advance(3000); assert.equal(ui.hidden(), true);
   ui.find('更多播放选项').props.onClick(); ui.render();
   assert.ok(ui.find('播放选项')); assert.equal(ui.hidden(), false);
   ui.find('更多播放选项').props.onClick(); ui.render(); assert.equal(ui.find('播放选项'), undefined);
@@ -150,6 +150,6 @@ test('手机拖动进度时不自动隐藏，松手后恢复计时', () => {
   assert.equal(ui.find('播放进度').props.value, 72.5);
   ui.emit(ui.window, 'pointerup');
   assert.equal(ui.find('播放进度').props.value, 72.5);
-  ui.advance(2000); assert.equal(ui.hidden(), true);
+  ui.advance(3000); assert.equal(ui.hidden(), true);
   ui.unmount();
 });

@@ -1,4 +1,4 @@
-import { Buffer } from 'buffer/';
+import { Buffer } from 'buffer';
 import request from './transport.js';
 import { fetchAppPlayUrl } from '../../src/native/app-source.js';
 import { decryptMp4Buffer } from 'android-decrypt';

@@ -1,4 +1,4 @@
-import { Buffer } from 'buffer/';
+import { Buffer } from 'buffer';
 export const gzipSync = data => Buffer.from(Native.gzip(Buffer.from(data).toString('base64')), 'base64');
 export const gunzipSync = (data, { maxOutputLength = 2 * 1024 * 1024 } = {}) => {
   const limit = 2 * 1024 * 1024;

@@ -1,4 +1,4 @@
-import { Buffer } from 'buffer/';
+import { Buffer } from 'buffer';
 const originalToString = Buffer.prototype.toString;
 Buffer.prototype.toString = function(encoding, ...args) {
   return encoding === 'base64url'
