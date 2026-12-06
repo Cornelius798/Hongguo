@@ -29,6 +29,18 @@
 
 系统要求：Windows 10 / 11，64 位。
 
+## 界面预览
+
+![播放页](docs/screenshots/playback.jpg)
+
+*播放页——竖屏视频居中播放，右侧选集栏随时切换，弹幕与选集同在一个 rail 里*
+
+| ![发现页](docs/screenshots/library.jpg) | ![剧集详情](docs/screenshots/detail.jpg) |
+| :---: | :---: |
+| **发现页**——热播榜与分类海报墙，一眼找到想看的剧 | **剧集详情**——简介、选集、清晰度与下载，一页搞定 |
+| ![搜索](docs/screenshots/search.jpg) | ![下载管理](docs/screenshots/downloads.jpg) |
+| **搜索**——搜一个剧名，多来源结果，点一部查看全部剧集 | **下载管理**——批量下载、断点续传，进度与状态一目了然 |
+
 ## 快速上手
 
 1. 下载上面的便携版，双击运行。首次运行会在 exe 所在目录生成数据文件夹。
