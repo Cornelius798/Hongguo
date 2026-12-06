@@ -684,23 +684,49 @@ let coverBackfillRunning = false;
 function usableCoverUrl(url) {
   return typeof url === 'string' && /^https:\/\//i.test(url) && !/\.heic($|[?#])/i.test(url);
 }
+function baseTitleOf(title) {
+  return String(title || '').replace(/第[0-9零一二三四五六七八九十百千]+季/g, '').replace(/\s+/g, ' ').trim();
+}
+async function coverFromAppSearch(title) {
+  try {
+    const { searchApp } = require('./src/native/hongguo-app-search');
+    const base = baseTitleOf(title);
+    if (!base) return '';
+    const resp = await searchApp(base, { page: 1 });
+    const hit = (resp && resp.results || []).find(item =>
+      baseTitleOf(item.series_title) === base && usableCoverUrl(item.cover));
+    return hit ? hit.cover : '';
+  } catch (_) { return ''; }
+}
 async function backfillSeriesCovers(limit = 20) {
   if (coverBackfillRunning) return;
   coverBackfillRunning = true;
   try {
     const targets = seriesRegistry.filter(s => !s.dismissed && !usableCoverUrl(s.cover)).slice(0, limit);
     for (const entry of targets) {
+      let cover = '';
+      // 1) 详情接口（按 series_id，不依赖标题匹配）
       try {
         const data = await hongguo.fetchEpisodeList(String(entry.series_id));
-        const cover = usableCoverUrl(data && data.cover) ? data.cover : '';
-        if (cover && cover !== entry.cover) {
-          entry.cover = cover;
-          saveSeriesRegistry();
-          sendToRenderer('series-cover-updated', { seriesId: String(entry.series_id), cover });
-          sendToRenderer('watch-history-updated', {});
-        }
-      } catch (_) { /* 单部失败不影响其它 */ }
-      await new Promise(resolve => setTimeout(resolve, 300));
+        if (data && usableCoverUrl(data.cover)) cover = data.cover;
+      } catch (_) {}
+      // 2) App 搜索：按去掉季号的剧名找同剧，取任意一季的海报
+      if (!cover) cover = await coverFromAppSearch(entry.series_title);
+      // 3) 官网详情兜底
+      if (!cover) {
+        try {
+          const web = await hongguo.fetchEpisodeListFromWeb(String(entry.series_id));
+          if (web && usableCoverUrl(web.cover)) cover = web.cover;
+        } catch (_) {}
+      }
+      console.log(`[CoverBackfill] sid=${entry.series_id} title=${entry.series_title} -> ${cover ? 'OK' : 'EMPTY'}`);
+      if (cover && cover !== entry.cover) {
+        entry.cover = cover;
+        saveSeriesRegistry();
+        sendToRenderer('series-cover-updated', { seriesId: String(entry.series_id), cover });
+        sendToRenderer('watch-history-updated', {});
+      }
+      await new Promise(r => setTimeout(r, 400));
     }
   } finally {
     coverBackfillRunning = false;
