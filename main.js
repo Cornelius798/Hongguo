@@ -698,75 +698,66 @@ async function coverFromAppSearch(title) {
     return hit ? hit.cover : '';
   } catch (_) { return ''; }
 }
-async function coverBySeriesId(entry) {
+/**
+ * 一次搜索收齐「同一部剧所有季」的 id→封面：几十季只需 1 组搜索（最多 8 页），
+ * 不用每季各搜一遍，也不会被 20 部上限截断。
+ */
+async function coversByBaseTitle(base, maxPages = 8) {
+  const map = new Map();
+  if (!base) return map;
   const { searchApp } = require('./src/native/hongguo-app-search');
-  const keywords = [String(entry.series_title), baseTitleOf(entry.series_title)].filter(Boolean);
-  for (const keyword of keywords) {
-    let cursor = null;
-    for (let page = 1; page <= 5; page += 1) {
-      let resp;
-      try { resp = await searchApp(keyword, { page, cursor }); } catch (_) { break; }
-      const hit = (resp?.results || []).find(item =>
-        String(item.series_id) === String(entry.series_id) && usableCoverUrl(item.cover));
-      if (hit) return hit.cover;
-      if (resp?.hasMore !== true || !resp?.cursor) break;
-      cursor = resp.cursor;
+  let cursor = null;
+  for (let page = 1; page <= maxPages; page += 1) {
+    let resp;
+    try { resp = await searchApp(base, { page, cursor }); } catch (_) { break; }
+    for (const item of resp?.results || []) {
+      if (item && item.series_id && usableCoverUrl(item.cover)) map.set(String(item.series_id), item.cover);
     }
+    if (resp?.hasMore !== true || !resp?.cursor) break;
+    cursor = resp.cursor;
   }
-  return '';
+  return map;
 }
 
-// [CoverBackfill] 只打 console.log 时，双击启动 exe 的主进程 stdout 没地方看；
-// 再落一份 logs/cover-backfill-YYYY-MM-DD.log（本地日期，跟 app-request-log 同约定），
-// 写失败不影响兜底继续跑。
-function logCoverBackfill(line) {
-  try {
-    const dir = path.join(app.getPath('userData'), 'logs');
-    fs.mkdirSync(dir, { recursive: true });
-    const now = new Date();
-    const pad = value => String(value).padStart(2, '0');
-    const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    fs.appendFileSync(path.join(dir, `cover-backfill-${day}.log`), `${now.toISOString()} ${line}\n`, 'utf8');
-  } catch (_) { /* 写日志失败不影响兜底 */ }
-}
-async function backfillSeriesCovers(limit = 20) {
+async function backfillSeriesCovers() {
   if (coverBackfillRunning) return;
   coverBackfillRunning = true;
   try {
-    const targets = seriesRegistry.filter(s => !s.dismissed && (!usableCoverUrl(s.cover) || s.coverSource !== 'id')).slice(0, limit);
+    const targets = seriesRegistry.filter(s => !s.dismissed && (!usableCoverUrl(s.cover) || s.coverSource !== 'id'));
+    const groups = new Map();
     for (const entry of targets) {
-      let cover = '';
-      let coverSource = '';
-      // 1) App 搜索里按 series_id 精确匹配（每季各自的海报）
-      cover = await coverBySeriesId(entry);
-      if (cover) coverSource = 'id';
-      // 2) 详情接口
-      if (!cover) {
-        try {
-          const data = await hongguo.fetchEpisodeList(String(entry.series_id));
-          if (data && usableCoverUrl(data.cover)) { cover = data.cover; coverSource = 'id'; }
-        } catch (_) {}
+      const key = baseTitleOf(entry.series_title);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(entry);
+    }
+    for (const [base, entries] of groups) {
+      const coverMap = await coversByBaseTitle(base);
+      for (const entry of entries) {
+        let cover = coverMap.get(String(entry.series_id)) || '';
+        let coverSource = cover ? 'id' : '';
+        if (!cover) {
+          try {
+            const data = await hongguo.fetchEpisodeList(String(entry.series_id));
+            if (data && usableCoverUrl(data.cover)) { cover = data.cover; coverSource = 'id'; }
+          } catch (_) {}
+        }
+        if (!cover) {
+          try {
+            const web = await hongguo.fetchEpisodeListFromWeb(String(entry.series_id));
+            if (web && usableCoverUrl(web.cover)) { cover = web.cover; coverSource = 'id'; }
+          } catch (_) {}
+        }
+        if (!cover) { cover = await coverFromAppSearch(entry.series_title); if (cover) coverSource = 'loose'; }
+        console.log(`[CoverBackfill] sid=${entry.series_id} title=${entry.series_title} -> ${cover ? 'OK(' + coverSource + ')' : 'EMPTY'}`);
+        if (cover && (cover !== entry.cover || entry.coverSource !== coverSource)) {
+          entry.cover = cover;
+          entry.coverSource = coverSource;
+          saveSeriesRegistry();
+          sendToRenderer('series-cover-updated', { seriesId: String(entry.series_id), cover });
+          sendToRenderer('watch-history-updated', {});
+        }
+        await new Promise(r => setTimeout(r, 120));
       }
-      // 3) 宽松兜底：同剧任意一季（会共用海报，仅在没有精确图时用）
-      if (!cover) { cover = await coverFromAppSearch(entry.series_title); if (cover) coverSource = 'loose'; }
-      // 3) 官网详情兜底
-      if (!cover) {
-        try {
-          const web = await hongguo.fetchEpisodeListFromWeb(String(entry.series_id));
-          if (web && usableCoverUrl(web.cover)) cover = web.cover;
-        } catch (_) {}
-      }
-      const backfillLine = `[CoverBackfill] sid=${entry.series_id} title=${entry.series_title} -> ${cover ? 'OK' : 'EMPTY'}`;
-      console.log(backfillLine);
-      logCoverBackfill(backfillLine);
-      if (cover && (cover !== entry.cover || entry.coverSource !== coverSource)) {
-        entry.cover = cover;
-        entry.coverSource = coverSource;
-        saveSeriesRegistry();
-        sendToRenderer('series-cover-updated', { seriesId: String(entry.series_id), cover });
-        sendToRenderer('watch-history-updated', {});
-      }
-      await new Promise(r => setTimeout(r, 400));
     }
   } finally {
     coverBackfillRunning = false;
