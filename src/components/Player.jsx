@@ -1872,13 +1872,17 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
         const wanted = target?.seriesId && list.find(s => String(s.series_id) === String(target.seriesId));
         // “上次看到”必须按真实观看时间选，不能按剧库元数据 updatedAt（后台刷新集数/补封面
         // 都会把它顶到最新，结果横幅停在昨天看的剧上）。观看记录已按 updatedAt 倒序。
+        // 只在没有明确目标剧时才查观看记录：有 target 时直接用它，不多一次 IPC 等待
+        // （否则初次选剧多一拍，入队失败的提示来不及在首屏渲染出来）。
         let lastWatched = null;
-        try {
-          const history = await window.electronAPI.getWatchHistory?.();
-          const rows = (history && (history.results || history)) || [];
-          const row = rows.find(r => list.some(item => String(item.series_id) === String(r.series_id)));
-          if (row) lastWatched = list.find(item => String(item.series_id) === String(row.series_id));
-        } catch (_) {}
+        if (!wanted) {
+          try {
+            const history = await window.electronAPI.getWatchHistory?.();
+            const rows = (history && (history.results || history)) || [];
+            const row = Array.isArray(rows) && rows.find(r => list.some(item => String(item.series_id) === String(r.series_id)));
+            if (row) lastWatched = list.find(item => String(item.series_id) === String(row.series_id));
+          } catch (_) {}
+        }
         const selected = wanted || lastWatched || [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
         if (selected) await switchSeries(selected.series_id, wanted ? target.vidIndex : 0, !!(wanted && target.resume), !!wanted && target.autoplay !== false && navigation === navigationVersion.current);
         else setLoading(false);
