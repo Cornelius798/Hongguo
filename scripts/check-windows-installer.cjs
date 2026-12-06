@@ -4,8 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const pkg = require('../package.json');
 const root = path.resolve(__dirname, '..');
-const releaseVersion = pkg.version.replace(/^(\d+\.\d+)\.\d+$/, '$1');
-const setupName = `hongguo-downloader-${releaseVersion}-win-x64-setup.exe`;
+const setupName = `hongguo-downloader-${pkg.version}-win-x64-setup.exe`;
 const previousRelease = {
   version: '2.0.6',
   url: 'https://github.com/Cornelius798/duanju-zero/releases/download/v2.0.6/hongguo-drama-2.0.6-portable.exe',
@@ -17,20 +16,20 @@ const previousRelease = {
 // release of this line, so there is no previous release to upgrade from;
 // the semver.gt upgrade check below is skipped for the restart and
 // previousRelease above is kept only for the Windows CI upgrade test.
-// Current release is 1.0.4: bump the pin below on every version bump.
+// Current release is 1.0.5: bump the pin below on every version bump.
 
 function checkConfig() {
   const lock = require('../package-lock.json');
   // Version restart at 1.0.0: no previous release in this line to upgrade from.
   // (The old semver.gt check against previousRelease does not apply to a restart.)
   // Pin the current release below; bump it on every version bump.
-  assert.equal(pkg.version, '1.0.4', 'Current release must be 1.0.4');
+  assert.equal(pkg.version, '1.0.5', 'Current release must be 1.0.5');
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[''].version, pkg.version);
   assert.equal(pkg.dependencies['electron-updater'], '6.8.9');
   assert.deepEqual(pkg.build.publish, { provider: 'github', owner: 'Cornelius798', repo: 'Hongguo' });
   assert.equal(pkg.build.nsis.artifactName.replace('${version}', pkg.version).replace('${ext}', 'exe'), setupName);
-  assert.equal(pkg.build.portable.artifactName, 'Hongguo-' + releaseVersion + '-win-x64-portable.${ext}');
+  assert.equal(pkg.build.portable.artifactName, 'Hongguo-${version}-win-x64-portable.${ext}');
   assert(pkg.build.mac.target.some(target => target.target === 'zip' && target.arch.includes('arm64') && target.arch.includes('x64')));
   assert(pkg.build.mac.extraResources.some(resource => resource.from === 'build/app-update.yml' && resource.to === 'app-update.yml'), 'Mac directory builds must carry updater configuration');
   assert.notEqual(pkg.build.win.verifyUpdateCodeSignature, false);

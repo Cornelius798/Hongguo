@@ -22,12 +22,11 @@ for (const flags of [{ prerelease: true }, { draft: true }]) {
 }
 const pkg = require('../package.json');
 const lock = require('../package-lock.json');
-assert.equal(pkg.version, '1.0.4', 'Current source release target must be 1.0.4');
+assert.equal(pkg.version, '1.0.5', 'Current source release target must be 1.0.5');
 assert.equal(pkg.build.buildVersion, '8.5.1', 'Current desktop build target must be 8.5.1');
 assert.equal(lock.version, pkg.version, 'Lockfile version must match the release');
 assert.equal(lock.packages[''].version, pkg.version, 'Lockfile root package must match the release');
 assert.match(pkg.version, /^\d+\.\d+\.\d+$/, 'Release versions use three numeric components');
-const publicVersion = pkg.version.replace(/\.\d+$/, '');
 assert.equal(availableRelease({ tag_name: 'v2.0' }, '1.80.0').version, '2.0');
 assert.equal(availableRelease({ tag_name: 'v2.0' }, '2.0.0'), null);
 assert.equal(availableRelease({ tag_name: 'v3.1' }, '3.0.0').version, '3.1');
@@ -83,8 +82,7 @@ for (const current of ['5.0', '5.0.0']) {
   }
 }
 for (const artifact of [pkg.build.artifactName, pkg.build.portable.artifactName, pkg.build.nsis.artifactName, pkg.build.linux.artifactName]) {
-  assert(artifact.includes(`-${publicVersion}-`), 'Download filenames must contain the two-part release version');
-  assert(!artifact.includes('${version}'), 'Raw internal versions must not leak into download filenames');
+  assert(artifact.includes('-${version}-'), 'Download filenames must contain the full release version');
 }
 
 assert.equal(availableRelease({ tag_name: 'v5.4' }, '5.3.0').version, '5.4');
@@ -165,9 +163,9 @@ for (const current of ['8.3', '8.3.0']) for (const tag of ['v8.3', '8.3', 'v8.3.
 assert.equal(availableRelease({ tag_name: 'v8.4' }, '8.3.0').version, '8.4');
 for (const current of ['8.4', '8.4.0']) for (const tag of ['v8.4', '8.4', 'v8.4.0', '8.4.0']) assert.equal(availableRelease({ tag_name: tag }, current), null);
 assert.equal(availableRelease({ tag_name: 'v8.5' }, '8.4.0').version, '8.5');
-assert.equal(availableRelease({ tag_name: 'v1.0.4' }, '1.0.3').version, '1.0.4');
-for (const current of ['1.0.4']) for (const tag of ['v1.0.4', '1.0.4']) assert.equal(availableRelease({ tag_name: tag }, current), null);
-assert.equal(availableRelease({ tag_name: 'v2.0.0' }, '1.0.4').version, '2.0');
+assert.equal(availableRelease({ tag_name: 'v1.0.5' }, '1.0.4').version, '1.0.5');
+for (const current of ['1.0.5']) for (const tag of ['v1.0.5', '1.0.5']) assert.equal(availableRelease({ tag_name: tag }, current), null);
+assert.equal(availableRelease({ tag_name: 'v2.0.0' }, '1.0.5').version, '2.0');
 for (const current of ['2.0', '2.0.0']) for (const tag of ['v2.0', '2.0', 'v2.0.0', '2.0.0']) assert.equal(availableRelease({ tag_name: tag }, current), null);
 assert.equal(availableRelease({ tag_name: 'v2.0.1' }, '2.0.0').version, '2.0.1');
 for (const current of ['2.0.1']) for (const tag of ['v2.0.1', '2.0.1']) assert.equal(availableRelease({ tag_name: tag }, current), null);
