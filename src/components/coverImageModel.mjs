@@ -75,10 +75,12 @@ function chineseNumeralToNumber(text) {
 
 export function parseSeasonNumber(title) {
   const text = String(title || '');
-  // 中文数字必须带“第”（否则“四季平安”这类词会被误认成第 4 季）；
+  // 季号写法归一化（只认写法、不放宽匹配）：第X季 / 第X部 / 第X章 / Season X
+  // 都算同一季的季号；中文数字必须带“第”（否则“四季平安”这类词会被误认成第 4 季）；
   // 阿拉伯数字可不带“第”（如“44季”）。
-  const match = text.match(/第\s*([一二三四五六七八九十零百\d]+)\s*季/)
-    || text.match(/(\d+)\s*季/);
+  const match = text.match(/第\s*([一二三四五六七八九十零百\d]+)\s*[季部章]/)
+    || text.match(/(\d+)\s*[季部章]/)
+    || text.match(/\bSeason\s*(\d{1,2})\b/i);
   if (!match) return null;
   const num = chineseNumeralToNumber(match[1]);
   return Number.isInteger(num) && num >= 1 && num <= 99 ? num : null;
@@ -86,8 +88,9 @@ export function parseSeasonNumber(title) {
 
 export function seasonlessTitle(title) {
   return String(title || '')
-    .replace(/第\s*[一二三四五六七八九十零百\d]+\s*季/g, '')
-    .replace(/\d+\s*季/g, '')
+    .replace(/第\s*[一二三四五六七八九十零百\d]+\s*[季部章]/g, '')
+    .replace(/\d+\s*[季部章]/g, '')
+    .replace(/\bSeason\s*\d{1,2}\b/gi, '')
     .trim();
 }
 

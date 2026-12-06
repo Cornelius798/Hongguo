@@ -65,11 +65,23 @@ test('parseSeasonNumber 认中文与阿拉伯数字季号', () => {
   assert.equal(resolver.parseSeasonNumber('某剧44季'), 44);
   assert.equal(resolver.parseSeasonNumber(BASE_TITLE), null);
   assert.equal(resolver.parseSeasonNumber('四季平安'), null); // “四季”不是第 4 季
+  // bug 4：季号写法归一化（只认写法、不放宽匹配）——第X部 / 第X章 / Season X
+  assert.equal(resolver.parseSeasonNumber(`${BASE_TITLE}第二十三部`), 23);
+  assert.equal(resolver.parseSeasonNumber(`${BASE_TITLE}第3章`), 3);
+  assert.equal(resolver.parseSeasonNumber(`${BASE_TITLE} Season 5`), 5);
+  assert.equal(resolver.parseSeasonNumber(`${BASE_TITLE} season 12`), 12);
+  assert.equal(resolver.parseSeasonNumber('某剧第2部'), 2);
+  assert.equal(resolver.parseSeasonNumber('四部曲'), null); // “四部”无“第”不是季号
+  assert.equal(resolver.parseSeasonNumber('Season Finale'), null); // Season 后无数字不是季号
 });
 
 test('seasonlessTitle 去掉季号后同剧各季归一', () => {
   assert.equal(resolver.seasonlessTitle(S17.title), BASE_TITLE);
   assert.equal(resolver.seasonlessTitle(S78.title), BASE_TITLE);
+  // bug 4：部 / 章 / Season 写法也去掉
+  assert.equal(resolver.seasonlessTitle(`${BASE_TITLE}第二十三部`), BASE_TITLE);
+  assert.equal(resolver.seasonlessTitle(`${BASE_TITLE}第3章`), BASE_TITLE);
+  assert.equal(resolver.seasonlessTitle(`${BASE_TITLE} Season 5`), BASE_TITLE);
 });
 
 // ---- 纯函数：严格匹配（绝不放宽） ----
@@ -118,6 +130,10 @@ test('matchSearchCover 与渲染层 coverImageModel.mjs 结果一致（防两份
     { results: appResultsFor(S17.title), args: { title: S17.title, episodeCount: 105 } },
     { results: appResultsFor(BASE_TITLE), args: { title: BASE_TITLE, episodeCount: 78 } },
     { results: appResultsFor(BASE_TITLE), args: { title: BASE_TITLE, episodeCount: 111 } },
+    // bug 4：部 / 章 / Season 写法，两份实现必须认成同一季号
+    { results: appResultsFor(S17.title), args: { title: `${BASE_TITLE}第十七部`, episodeCount: 102 } },
+    { results: appResultsFor(S17.title), args: { title: `${BASE_TITLE} Season 17`, episodeCount: 102 } },
+    { results: appResultsFor(S17.title), args: { title: `${BASE_TITLE}第17章`, episodeCount: 102 } },
   ];
   for (const { results, args } of vectors) {
     assert.equal(resolver.matchSearchCover(results, args), model.matchSearchCover(results, args));
@@ -218,7 +234,7 @@ test('getCover：解析到的封面进磁盘缓存，第二次不调取源', asy
   assert.equal(calls, 1);
 });
 
-test('getCover：全部取不到时失败缓存 15 秒，期内不重复解析', async () => {
+test('getCover：全部取不到时失败缓存 20 秒，期内不重复解析', async () => {
   let calls = 0;
   const fetchers = {
     searchApp: async () => { calls += 1; return { results: [] }; },
@@ -230,7 +246,8 @@ test('getCover：全部取不到时失败缓存 15 秒，期内不重复解析',
   const second = await resolver.getCover(S17.series_id, { title: S17.title, episodeCount: S17.count, ...fetchers });
   assert.equal(second.cover, '');
   assert.equal(second.fromCache, true);
-  assert.equal(calls, 3); // 三路各只调了一次
+  // App 搜索完整剧名＋剧名主体各 1 次、镜像详情 1 次、镜像搜索完整剧名＋剧名主体各 1 次
+  assert.equal(calls, 5);
 });
 
 test('evictCover：逐出死地址后下次重新解析', async () => {
@@ -428,19 +445,65 @@ test('getCover：镜像搜索翻页找到第 4 页的第 15 季，同集数错�
   assert.ok(!r24.cover.includes(S13.pic), '同集数错季的封面绝不能贴上来');
 });
 
-test('getCover：镜像搜索无更多页时只查一页（不空转翻页）', async () => {
+test('getCover：镜像搜索无更多页时完整剧名只查一页，兜底剧名主体再查一页', async () => {
   let pages = 0;
   const onePage = async () => { pages += 1; return { results: [], hasMore: false }; };
   const r = await resolver.getCover(S26.series_id, {
     title: S26.title, episodeCount: S26.count, ...allFailFetchers, searchHongguo: onePage,
   });
   assert.equal(r.cover, '');
-  assert.equal(pages, 1);
+  assert.equal(pages, 2);
   // 同批实测季的存量复活路径逐季过一遍：只依赖 byteimg，不经过搜索。
   for (const s of [S22, S23, S25, S26]) {
     const revived = await resolver.reviveStoredCover(storedCoverFor(s.pic), 'card', new Set());
     assert.ok(revived && revived.cover.includes(s.pic), `${s.title} 复活后应是自己的图`);
   }
+});
+
+test('getCover：App 搜索完整剧名搜不到时去掉季号用剧名主体再搜（bug 1 回退）', async () => {
+  let appCalls = 0;
+  const keywords = [];
+  const searchApp = async (kw) => {
+    appCalls += 1;
+    keywords.push(kw);
+    // 完整剧名（含“第23季”）一条都搜不到；剧名主体能搜到第 23 季。
+    if (kw === S23.title) return { results: [], hasMore: false };
+    if (kw === BASE_TITLE) {
+      return { results: [
+        { series_id: S23.series_id, series_title: S23.title, cover: `https://p3-novel.byteimg.com/novel-pic/${S23.pic}~tplv-shrink:640:0.image`, episode_count: S23.count },
+      ], hasMore: false };
+    }
+    return { results: [], hasMore: false };
+  };
+  const r = await resolver.getCover(S23.series_id, {
+    title: S23.title, episodeCount: S23.count,
+    searchApp, getPublicDetails: async () => ({ success: false, error: 'x' }),
+    searchHongguo: async () => { throw new Error('不应走到镜像搜索'); },
+  });
+  assert.equal(r.source, 'app-search');
+  assert.ok(r.cover.includes(S23.pic));
+  assert.equal(appCalls, 2, '完整剧名 1 次 + 剧名主体 1 次');
+  assert.deepEqual(keywords, [S23.title, BASE_TITLE]);
+});
+
+test('getCover：镜像搜索完整剧名翻完无果后用剧名主体再翻（bug 1 回退）', async () => {
+  let mirrorCalls = 0;
+  const searchHongguo = async (kw, { page }) => {
+    mirrorCalls += 1;
+    if (kw === S24.title) return { results: [], hasMore: false };
+    if (kw === BASE_TITLE) {
+      return { results: [
+        { series_id: S24.series_id, series_title: S24.title, cover: `https://p3-novel.byteimg.com/novel-pic/${S24.pic}~tplv-shrink:640:0.image`, episode_count: S24.count },
+      ], hasMore: false };
+    }
+    return { results: [], hasMore: false };
+  };
+  const r = await resolver.getCover(S24.series_id, {
+    title: S24.title, episodeCount: S24.count, ...allFailFetchers, searchHongguo,
+  });
+  assert.equal(r.source, 'mirror-search');
+  assert.ok(r.cover.includes(S24.pic));
+  assert.equal(mirrorCalls, 2, '完整剧名 1 页 + 剧名主体 1 页');
 });
 
 // ---- 现场验证说明（沙盒外需真机确认，见回报） ----

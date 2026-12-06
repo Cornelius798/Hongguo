@@ -177,6 +177,12 @@ export default function App({ platformPages = {} }) {
     setPage(nextPage);
   };
 
+  // 播放页的 X：退出独立播放、回主界面并暂停，绝不关窗口（暂停由 Player 在
+  // watchMode 翻 false 时做）。真正退出软件只走主窗口顶栏的 closeWindow。
+  // 不经过 window.close()，也就不再依赖主进程 watch-close-guard 的
+  // watch-mode-changed 同步——那条 IPC 竞态就是“偶尔点 X 直接关软件”的根因。
+  const exitWatchMode = () => { setWatchMode(false); navigate('browse'); };
+
   // 顶栏搜索不改搜索视图接口：经 DOM 把关键词递给搜索页已有的关键词输入框
   //（input[list="local-search-suggestions"]），填入后另起一拍回车触发其自有搜索。
   // 找不到输入框时只完成路由，关键词仍留在顶栏搜索框里，不丢。
@@ -231,7 +237,7 @@ export default function App({ platformPages = {} }) {
       case 'browse':
         return <Browse active={page === id} onNavigate={navigate} />;
       case 'player':
-        return playerMounted ? <Player portrait={layout === 'portrait'} episodesOpen={episodesOpen} setEpisodesOpen={setEpisodesOpen} actionsHidden={actionsHidden || (borderless && layout === 'portrait')} active={page === id} target={playerTarget} onSeriesSelected={rememberPlayerSeries} onFloatingChange={setFloatingPlayer} onNavigate={navigate} watchMode={watchMode} onEnterWatch={() => setWatchMode(true)} isMaximized={isMaximized} onMinimizeWindow={minimizeWindow} onToggleMaximizeWindow={toggleMaximizeWindow} onCloseWindow={closeWindow} alwaysOnTop={alwaysOnTop} onToggleAlwaysOnTop={toggleAlwaysOnTop} pinBusy={pinBusy} /> : null;
+        return playerMounted ? <Player portrait={layout === 'portrait'} episodesOpen={episodesOpen} setEpisodesOpen={setEpisodesOpen} actionsHidden={actionsHidden || (borderless && layout === 'portrait')} active={page === id} target={playerTarget} onSeriesSelected={rememberPlayerSeries} onFloatingChange={setFloatingPlayer} onNavigate={navigate} watchMode={watchMode} onEnterWatch={() => setWatchMode(true)} onExitWatch={exitWatchMode} isMaximized={isMaximized} onMinimizeWindow={minimizeWindow} onToggleMaximizeWindow={toggleMaximizeWindow} onCloseWindow={closeWindow} alwaysOnTop={alwaysOnTop} onToggleAlwaysOnTop={toggleAlwaysOnTop} pinBusy={pinBusy} /> : null;
       case 'feed':
         return page === 'feed' ? <DramaFeed onNavigate={navigate} /> : null;
       case 'calendar':

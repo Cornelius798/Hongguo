@@ -65,7 +65,7 @@ const prefetchKey = (seriesId, vid, quality) => JSON.stringify([String(seriesId 
  *  - 「边下边看」：下一集若还在下载，显示等待态并轮询，下完自动接上
  *  - 断点续播：按 series_id 记住看到第几集、第几秒
  */
-function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active = true, portrait = false, actionsHidden = false, episodesOpen = false, setEpisodesOpen, watchMode = false, onEnterWatch, isMaximized = false, onMinimizeWindow, onToggleMaximizeWindow, onCloseWindow, alwaysOnTop = false, onToggleAlwaysOnTop, pinBusy = false }) {
+function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active = true, portrait = false, actionsHidden = false, episodesOpen = false, setEpisodesOpen, watchMode = false, onEnterWatch, onExitWatch, isMaximized = false, onMinimizeWindow, onToggleMaximizeWindow, onCloseWindow, alwaysOnTop = false, onToggleAlwaysOnTop, pinBusy = false }) {
   useLanguage();
   const mobile = window.electronAPI.platform === 'android';
   const enhancement = useVideoEnhancement();
@@ -2445,7 +2445,7 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
           floatingPlayer.toggle();
         }} onOpenSettings={onNavigate ? () => onNavigate('settings') : undefined} danmaku={showDanmakuControls ? danmaku : null} enhancement={enhancement} continuing={autoAdvancing && !playbackError && !decodeFailed} autoContinue={autoNext && !!findNext(currentIndex)} shortcuts={shortcuts} onToggleFullscreen={toggleFullscreen} portrait={portrait} windowFill={windowFill} onWindowFill={changeWindowFill} videoRef={videoRef} stageRef={stageRef} source={mediaSource} available={canPlay}
           seriesTitle={detail?.series_title} episodes={episodes} currentIndex={currentIndex} onEpisodeChange={goToEpisode}
-          watchMode={watchMode} isMaximized={isMaximized} onMinimizeWindow={onMinimizeWindow} onToggleMaximizeWindow={onToggleMaximizeWindow} onCloseWindow={onCloseWindow} alwaysOnTop={alwaysOnTop} onToggleAlwaysOnTop={onToggleAlwaysOnTop} pinBusy={pinBusy}
+          watchMode={watchMode} isMaximized={isMaximized} onMinimizeWindow={onMinimizeWindow} onToggleMaximizeWindow={onToggleMaximizeWindow} onCloseWindow={onCloseWindow} onExitWatch={onExitWatch} alwaysOnTop={alwaysOnTop} onToggleAlwaysOnTop={onToggleAlwaysOnTop} pinBusy={pinBusy}
           episodesOpen={episodesOpen} onOpenEpisodes={watchMode ? () => setEpisodesOpen(value => !value) : (mobile ? () => setEpisodesOpen(true) : undefined)}
           onOpenDownloads={mobile ? () => onNavigate?.('manager') : undefined}
           cacheNext={cacheNext} autoNext={autoNext} autoDelete={autoDelete} playbackSettingsBusy={qualityLoading || playbackSettingSaving}

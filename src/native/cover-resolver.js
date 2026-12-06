@@ -19,7 +19,7 @@
  *    防止两份实现漂移。
  *
  * 链路（按顺序，任一环节命中即返回）：
- *   1. 磁盘 URL 缓存（userData/covers.json，成功 7 天、失败 15 秒）；
+ *   1. 磁盘 URL 缓存（userData/covers.json，成功 7 天、失败 20 秒，与渲染层 20 秒重试对齐）；
  *   2. 并行：App 标题搜索（严格匹配） + 镜像详情页（按登记 series_id，15 秒封顶）；
  *   2b. 存量封面复活：注册表里记的旧地址即使签名过期，novel-pic id 仍指向
  *       同一张图——无签名 byteimg 模板是同一张图的另一条活路，只依赖
@@ -52,7 +52,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 
 // ---- 常量（数字来源见文件头；不要凭感觉改） ----
 const URL_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 解析到的封面 URL 缓存 7 天
-const URL_FAILURE_TTL_MS = 15 * 1000; // 解析失败短暂缓存 15 秒（与渲染层一致）
+const URL_FAILURE_TTL_MS = 20 * 1000; // 解析失败短暂缓存 20 秒（与渲染层 20 秒重试对齐，失败后一轮就重取，不用等两轮）
 const MIRROR_DETAIL_TIMEOUT_MS = 15 * 1000; // 镜像详情页单轮等待上限
 const MIRROR_SEARCH_MAX_PAGES = 5; // 镜像搜索兜底最多翻几页（实测：目标季常在第 2–5 页）
 const MIRROR_SEARCH_BUDGET_MS = 30 * 1000; // 镜像搜索兜底的独立预算（不与前两路共用 20 秒死线）
@@ -142,8 +142,12 @@ function chineseNumeralToNumber(text) {
 
 function parseSeasonNumber(title) {
   const text = String(title || '');
-  const match = text.match(/第\s*([一二三四五六七八九十零百\d]+)\s*季/)
-    || text.match(/(\d+)\s*季/);
+  // 季号写法归一化（只认写法、不放宽匹配）：第X季 / 第X部 / 第X章 / Season X
+  // 都算同一季的季号；中文数字必须带“第”（否则“四季平安”会被误认成第 4 季）；
+  // 阿拉伯数字可不带“第”（如“44季”）。
+  const match = text.match(/第\s*([一二三四五六七八九十零百\d]+)\s*[季部章]/)
+    || text.match(/(\d+)\s*[季部章]/)
+    || text.match(/\bSeason\s*(\d{1,2})\b/i);
   if (!match) return null;
   const num = chineseNumeralToNumber(match[1]);
   return Number.isInteger(num) && num >= 1 && num <= 99 ? num : null;
@@ -151,8 +155,9 @@ function parseSeasonNumber(title) {
 
 function seasonlessTitle(title) {
   return String(title || '')
-    .replace(/第\s*[一二三四五六七八九十零百\d]+\s*季/g, '')
-    .replace(/\d+\s*季/g, '')
+    .replace(/第\s*[一二三四五六七八九十零百\d]+\s*[季部章]/g, '')
+    .replace(/\d+\s*[季部章]/g, '')
+    .replace(/\bSeason\s*\d{1,2}\b/gi, '')
     .trim();
 }
 
@@ -596,13 +601,37 @@ async function reviveStoredCover(storedCover, size, excluded) {
   return null;
 }
 
+const APP_SEARCH_MAX_PAGES = 5; // 对齐镜像搜索的 5 页：多季剧后几季在 App 目录里常不在第 1 页
+
+// App 标题搜索（严格匹配）：完整剧名先查，翻页找；搜不到再去掉季号用剧名
+// 主体兜底一遍。匹配始终按原季号 + 原集数严格比对，绝不贴错季。
+// 只在“完全搜不到”时多一次请求；单页失败即停，不把整路拖死。
 async function resolveViaAppSearch(title, episodeCount, { searchApp, deadline } = {}) {
   const fetch = typeof searchApp === 'function'
     ? searchApp
     : (kw, opts) => require('./hongguo-app-search').searchApp(kw, opts);
-  const response = await fetch(String(title), { page: 1, deadline: deadline || Date.now() + 8000 });
-  const cover = matchSearchCover(response?.results || [], { title, episodeCount });
-  return cover ? { cover, source: 'app-search' } : null;
+  const baseTitle = seasonlessTitle(title);
+  const keywords = [String(title)];
+  if (baseTitle && baseTitle !== String(title)) keywords.push(baseTitle);
+  for (const keyword of keywords) {
+    let cursor = null;
+    for (let page = 1; page <= APP_SEARCH_MAX_PAGES; page++) {
+      let response;
+      try {
+        response = await fetch(keyword, { page, cursor, deadline });
+      } catch (_) {
+        break;
+      }
+      const cover = matchSearchCover(response?.results || [], { title, episodeCount });
+      if (cover) return { cover, source: 'app-search' };
+      if (response?.hasMore !== true) break;
+      const next = response?.cursor;
+      if (!next || (!next.search_id && !next.passback && !Number.isInteger(next.next_offset))) break;
+      cursor = next;
+      if (deadline && Date.now() >= deadline) break;
+    }
+  }
+  return null;
 }
 
 async function resolveViaMirrorDetail(seriesId, { getPublicDetails } = {}) {
@@ -616,18 +645,30 @@ async function resolveViaMirrorDetail(seriesId, { getPublicDetails } = {}) {
   return { cover, source: 'mirror-detail' };
 }
 
+// 镜像标题搜索（严格匹配）：完整剧名先翻（最多 5 页），搜不到再去掉季号用
+// 剧名主体翻一遍；匹配始终按原季号 + 原集数严格比对，绝不贴错季。
 async function resolveViaMirrorSearch(title, episodeCount, { searchHongguo, deadline } = {}) {
   const fetch = typeof searchHongguo === 'function'
     ? searchHongguo
     : (kw, opts) => require('./hongguo-search').searchHongguo(kw, opts);
+  const baseTitle = seasonlessTitle(title);
+  const keywords = [String(title)];
+  if (baseTitle && baseTitle !== String(title)) keywords.push(baseTitle);
   // 镜像搜索一页只回 10 条：多季剧的目标季常在第 2–5 页（实测：第 15 季在
   // 第 4 页、第 25 季在第 5 页、第 26 季在第 3 页），只查第 1 页时这些季
   // 永远匹配不上。逐页翻、每页都做严格匹配，命中即停；无更多页即停。
-  for (let page = 1; page <= MIRROR_SEARCH_MAX_PAGES; page++) {
-    const response = await fetch(String(title), { page, deadline });
-    const cover = matchSearchCover(response?.results || [], { title, episodeCount });
-    if (cover) return { cover, source: 'mirror-search' };
-    if (!response?.hasMore) break;
+  for (const keyword of keywords) {
+    for (let page = 1; page <= MIRROR_SEARCH_MAX_PAGES; page++) {
+      let response;
+      try {
+        response = await fetch(keyword, { page, deadline });
+      } catch (_) {
+        break;
+      }
+      const cover = matchSearchCover(response?.results || [], { title, episodeCount });
+      if (cover) return { cover, source: 'mirror-search' };
+      if (!response?.hasMore) break;
+    }
   }
   return null;
 }

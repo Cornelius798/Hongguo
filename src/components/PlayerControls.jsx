@@ -14,7 +14,7 @@ const formatTime = seconds => {
 };
 const Icon = ({ children }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{t(children)}</svg>;
 
-export default function PlayerControls({ danmaku, enhancement, shortcuts = DEFAULT_SHORTCUTS, onToggleFullscreen, videoRef, stageRef, source, available, floating = false, onToggleFloating, continuing = false, autoContinue = false, rate, onRateChange, onError, pictureMode = 'fit', onPictureModeChange, portrait = false, windowFill = false, onWindowFill, seriesTitle = '', episodes = [], currentIndex, onEpisodeChange, onlineQuality = 'auto', supportsOnlineQuality = false, onQualityChange, onOpenSettings, episodesOpen = false, onOpenEpisodes, onOpenDownloads, cacheNext = false, autoNext = false, autoDelete = false, playbackSettingsBusy = false, onToggleCacheNext, onToggleAutoNext, onToggleAutoDelete, onControlsHiddenChange, decoderMode = 'auto', onDecoderChange, decoderBusy = false, watchMode = false, isMaximized = false, onMinimizeWindow, onToggleMaximizeWindow, onCloseWindow, alwaysOnTop = false, onToggleAlwaysOnTop, pinBusy = false }) {
+export default function PlayerControls({ danmaku, enhancement, shortcuts = DEFAULT_SHORTCUTS, onToggleFullscreen, videoRef, stageRef, source, available, floating = false, onToggleFloating, continuing = false, autoContinue = false, rate, onRateChange, onError, pictureMode = 'fit', onPictureModeChange, portrait = false, windowFill = false, onWindowFill, seriesTitle = '', episodes = [], currentIndex, onEpisodeChange, onlineQuality = 'auto', supportsOnlineQuality = false, onQualityChange, onOpenSettings, episodesOpen = false, onOpenEpisodes, onOpenDownloads, cacheNext = false, autoNext = false, autoDelete = false, playbackSettingsBusy = false, onToggleCacheNext, onToggleAutoNext, onToggleAutoDelete, onControlsHiddenChange, decoderMode = 'auto', onDecoderChange, decoderBusy = false, watchMode = false, isMaximized = false, onMinimizeWindow, onToggleMaximizeWindow, onCloseWindow, onExitWatch, alwaysOnTop = false, onToggleAlwaysOnTop, pinBusy = false }) {
   useLanguage();
   const mobile = window.electronAPI?.platform === 'android';
   const controlsIdleMs = 3000;
@@ -401,7 +401,10 @@ export default function PlayerControls({ danmaku, enhancement, shortcuts = DEFAU
       {/* 独立播放页顶栏（小幻式）：剧名在左上角，置顶+最小化/最大化/X 在右上角，
           随底部控制条同一闲置计时器显隐；剧名只是文字，不挡顶部拖拽。 */}
       {watchMode && <span className="player-top-title" title={t(`${seriesTitle || t('正在播放')} · 第 ${currentIndex} 集`)}>{seriesTitle || t('正在播放')} · {t("第 {0} 集", [currentIndex])}</span>}
-      {watchMode && <WindowControls className="player-window-controls" isMaximized={isMaximized} onMinimize={onMinimizeWindow} onToggleMaximize={onToggleMaximizeWindow} onClose={onCloseWindow} alwaysOnTop={alwaysOnTop} onToggleAlwaysOnTop={onToggleAlwaysOnTop} pinBusy={pinBusy} />}
+      {/* 独立播放页的 X：退出播放页、回主界面并暂停，绝不关窗口（真正退出只走
+          主窗口顶栏的 X）。不用 onCloseWindow（它调 window.close()，要靠主进程
+          watch-close-guard 的 watch-mode-changed 同步，竞态下会偶尔直接关软件）。 */}
+      {watchMode && <WindowControls className="player-window-controls" isMaximized={isMaximized} onMinimize={onMinimizeWindow} onToggleMaximize={onToggleMaximizeWindow} onClose={typeof onExitWatch === 'function' ? onExitWatch : onCloseWindow} alwaysOnTop={alwaysOnTop} onToggleAlwaysOnTop={onToggleAlwaysOnTop} pinBusy={pinBusy} />}
       {/* 独立播放页顶部拖拽条：无边框窗口靠它移动；只在控制条可见时可拖，
           闲置隐藏后不挡视频点按/双击全屏；窗口控制按钮在它之上、仍可点。 */}
       {watchMode && <div className="player-drag-strip" aria-hidden="true" />}
