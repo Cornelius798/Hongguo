@@ -719,6 +719,19 @@ async function coversByBaseTitle(base, maxPages = 8) {
   return map;
 }
 
+// [CoverBackfill] 只打 console.log 时，双击启动 exe 的主进程 stdout 没地方看；
+// 再落一份 logs/cover-backfill-YYYY-MM-DD.log（本地日期，跟 app-request-log 同约定），
+// 写失败不影响兜底继续跑。
+function logCoverBackfill(line) {
+  try {
+    const dir = path.join(app.getPath('userData'), 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const now = new Date();
+    const pad = value => String(value).padStart(2, '0');
+    const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    fs.appendFileSync(path.join(dir, `cover-backfill-${day}.log`), `${now.toISOString()} ${line}\n`, 'utf8');
+  } catch (_) { /* 写日志失败不影响兜底 */ }
+}
 async function backfillSeriesCovers() {
   if (coverBackfillRunning) return;
   coverBackfillRunning = true;
@@ -748,7 +761,9 @@ async function backfillSeriesCovers() {
           } catch (_) {}
         }
         if (!cover) { cover = await coverFromAppSearch(entry.series_title); if (cover) coverSource = 'loose'; }
-        console.log(`[CoverBackfill] sid=${entry.series_id} title=${entry.series_title} -> ${cover ? 'OK(' + coverSource + ')' : 'EMPTY'}`);
+        const backfillLine = `[CoverBackfill] sid=${entry.series_id} title=${entry.series_title} -> ${cover ? 'OK(' + coverSource + ')' : 'EMPTY'}`;
+        console.log(backfillLine);
+        logCoverBackfill(backfillLine);
         if (cover && (cover !== entry.cover || entry.coverSource !== coverSource)) {
           entry.cover = cover;
           entry.coverSource = coverSource;
