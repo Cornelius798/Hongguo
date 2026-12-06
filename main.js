@@ -698,20 +698,44 @@ async function coverFromAppSearch(title) {
     return hit ? hit.cover : '';
   } catch (_) { return ''; }
 }
+async function coverBySeriesId(entry) {
+  const { searchApp } = require('./src/native/hongguo-app-search');
+  const keywords = [String(entry.series_title), baseTitleOf(entry.series_title)].filter(Boolean);
+  for (const keyword of keywords) {
+    let cursor = null;
+    for (let page = 1; page <= 5; page += 1) {
+      let resp;
+      try { resp = await searchApp(keyword, { page, cursor }); } catch (_) { break; }
+      const hit = (resp?.results || []).find(item =>
+        String(item.series_id) === String(entry.series_id) && usableCoverUrl(item.cover));
+      if (hit) return hit.cover;
+      if (resp?.hasMore !== true || !resp?.cursor) break;
+      cursor = resp.cursor;
+    }
+  }
+  return '';
+}
+
 async function backfillSeriesCovers(limit = 20) {
   if (coverBackfillRunning) return;
   coverBackfillRunning = true;
   try {
-    const targets = seriesRegistry.filter(s => !s.dismissed && !usableCoverUrl(s.cover)).slice(0, limit);
+    const targets = seriesRegistry.filter(s => !s.dismissed && (!usableCoverUrl(s.cover) || s.coverSource !== 'id')).slice(0, limit);
     for (const entry of targets) {
       let cover = '';
-      // 1) 详情接口（按 series_id，不依赖标题匹配）
-      try {
-        const data = await hongguo.fetchEpisodeList(String(entry.series_id));
-        if (data && usableCoverUrl(data.cover)) cover = data.cover;
-      } catch (_) {}
-      // 2) App 搜索：按去掉季号的剧名找同剧，取任意一季的海报
-      if (!cover) cover = await coverFromAppSearch(entry.series_title);
+      let coverSource = '';
+      // 1) App 搜索里按 series_id 精确匹配（每季各自的海报）
+      cover = await coverBySeriesId(entry);
+      if (cover) coverSource = 'id';
+      // 2) 详情接口
+      if (!cover) {
+        try {
+          const data = await hongguo.fetchEpisodeList(String(entry.series_id));
+          if (data && usableCoverUrl(data.cover)) { cover = data.cover; coverSource = 'id'; }
+        } catch (_) {}
+      }
+      // 3) 宽松兜底：同剧任意一季（会共用海报，仅在没有精确图时用）
+      if (!cover) { cover = await coverFromAppSearch(entry.series_title); if (cover) coverSource = 'loose'; }
       // 3) 官网详情兜底
       if (!cover) {
         try {
@@ -720,8 +744,9 @@ async function backfillSeriesCovers(limit = 20) {
         } catch (_) {}
       }
       console.log(`[CoverBackfill] sid=${entry.series_id} title=${entry.series_title} -> ${cover ? 'OK' : 'EMPTY'}`);
-      if (cover && cover !== entry.cover) {
+      if (cover && (cover !== entry.cover || entry.coverSource !== coverSource)) {
         entry.cover = cover;
+        entry.coverSource = coverSource;
         saveSeriesRegistry();
         sendToRenderer('series-cover-updated', { seriesId: String(entry.series_id), cover });
         sendToRenderer('watch-history-updated', {});
