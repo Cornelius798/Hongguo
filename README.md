@@ -33,15 +33,11 @@ System requirements: Windows 10 / 11, 64-bit.
 
 ## Screenshots
 
-![Playback](docs/screenshots/playback.jpg)
+![Playback](docs/screenshots-en/playback.jpg)
 
-*Playback — a portrait video centered on screen, with the episode panel on the right; danmaku and episode selection share one rail*
-
-| ![Browse](docs/screenshots/library.jpg) | ![Episode details](docs/screenshots/detail.jpg) |
+| ![Browse](docs/screenshots-en/library.jpg) | ![Episode details](docs/screenshots-en/detail.jpg) |
 | :---: | :---: |
-| **Browse** — trending charts and categorized poster walls, find something to watch at a glance | **Episode details** — synopsis, episode list, quality and downloads, all on one page |
-| ![Search](docs/screenshots/search.jpg) | ![Download manager](docs/screenshots/downloads.jpg) |
-| **Search** — search a title, get multi-source results, open any drama to see all its episodes | **Download manager** — batch downloads, resume support, progress and status at a glance |
+| ![Search](docs/screenshots-en/search.jpg) | ![Download manager](docs/screenshots-en/downloads.jpg) |
 
 ## Quick start
 
