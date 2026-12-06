@@ -1870,7 +1870,16 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
         const list = await loadSeriesList();
         if (cancelled) return;
         const wanted = target?.seriesId && list.find(s => String(s.series_id) === String(target.seriesId));
-        const selected = wanted || [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+        // “上次看到”必须按真实观看时间选，不能按剧库元数据 updatedAt（后台刷新集数/补封面
+        // 都会把它顶到最新，结果横幅停在昨天看的剧上）。观看记录已按 updatedAt 倒序。
+        let lastWatched = null;
+        try {
+          const history = await window.electronAPI.getWatchHistory?.();
+          const rows = (history && (history.results || history)) || [];
+          const row = rows.find(r => list.some(item => String(item.series_id) === String(r.series_id)));
+          if (row) lastWatched = list.find(item => String(item.series_id) === String(row.series_id));
+        } catch (_) {}
+        const selected = wanted || lastWatched || [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
         if (selected) await switchSeries(selected.series_id, wanted ? target.vidIndex : 0, !!(wanted && target.resume), !!wanted && target.autoplay !== false && navigation === navigationVersion.current);
         else setLoading(false);
       } catch (e) {
