@@ -58,7 +58,7 @@ function safeDownloadFailure(value) {
     await cdp.evaluate(`(async()=>{const deadline=Date.now()+15000;while(!document.querySelector('.sidebar-item')){if(Date.now()>deadline)throw Error('AppImage interface initialization timed out');await new Promise(resolve=>setTimeout(resolve,50));}})()`);
     const info = await cdp.evaluate('window.electronAPI.getAppInfo()');
     assert.equal(info.version, pkg.version);
-    assert.equal(await cdp.evaluate('document.title'), /^zh/i.test(info.systemLocale) ? 'duanju-zero' : 'duanju-zero');
+    assert.equal(await cdp.evaluate('document.title'), /^zh/i.test(info.systemLocale) ? '红果短剧' : 'Hongguo');
     await cdp.evaluate(`(async () => {
     localStorage.setItem('hongguo:language', 'zh-CN');
     window.dispatchEvent(new StorageEvent('storage', { key: 'hongguo:language' }));
