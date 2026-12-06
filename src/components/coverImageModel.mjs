@@ -94,6 +94,21 @@ export function seasonlessTitle(title) {
     .trim();
 }
 
+// 空封面占位：按剧名取一个固定色相 + 剧名首字，别留白（只美化空状态，不动匹配）。
+// 色相由剧名哈希决定，同一部剧永远同一色；首字跳过空白与《〈「『【（等开括号。
+export function titlePlaceholderHue(title) {
+  const text = String(title || '').trim();
+  if (!text) return null;
+  let hash = 5381;
+  for (const ch of text) hash = ((hash << 5) + hash + ch.codePointAt(0)) >>> 0;
+  return hash % 360;
+}
+
+export function titlePlaceholderInitial(title) {
+  const text = String(title || '').trim().replace(/^[《〈「『【（(\s]+/, '');
+  return text ? [...text][0] : '';
+}
+
 function normalizeTitleBase(title) {
   return String(title || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 }

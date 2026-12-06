@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { toDisplayCover, isUsableCover, resolveCover } from './coverImageModel.mjs';
+import { toDisplayCover, isUsableCover, resolveCover, titlePlaceholderHue, titlePlaceholderInitial } from './coverImageModel.mjs';
 import { requestCoverViaIpc, evictCoverViaIpc, hasCoverIpc } from './coverImageIpc.mjs';
 import './CoverImage.css';
 
@@ -139,12 +139,18 @@ function CoverImage({ seriesId, cover, alt = '', eager = false, className = '', 
 
   // 有图时包装挂 .cover-image（块级 + 图片淡入）；空态时只用调用方的占位类，
   // 避免 .cover-image 的 display:block 盖掉占位自身的 flex/grid 居中。
+  // 空封面占位：有剧名时用“色相＋剧名首字”（同剧永远同色），别留白；没剧名
+  // 时才用调用方传的占位（胶片图标）。这只是空状态美化，不动匹配逻辑。
   const wrapperClass = src ? `cover-image ${className}`.trim() : `${className} ${emptyClassName}`.trim();
+  const placeholderHue = titlePlaceholderHue(title);
+  const placeholderInitial = titlePlaceholderInitial(title);
   return (
     <span ref={rootRef} className={wrapperClass}>
       {src ? (
         <img ref={imgRef} src={src} alt={alt} loading="lazy" onLoad={() => setLoaded(true)} onError={handleError}
           className={loaded ? `cover-image-loaded ${imgClassName}`.trim() : imgClassName} {...imgProps} />
+      ) : placeholderHue !== null && placeholderInitial ? (
+        <span className="cover-title-placeholder" style={{ backgroundColor: `hsl(${placeholderHue} 45% 32%)` }} aria-hidden="true">{placeholderInitial}</span>
       ) : placeholder}
     </span>
   );

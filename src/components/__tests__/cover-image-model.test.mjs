@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { toDisplayCover, isUsableCover, resolveMirrorCover, clearMirrorCoverCache,
   alternateCoverHost, evictMirrorCover, parseSeasonNumber, seasonlessTitle,
-  matchSearchCover, resolveCoverByTitleSearch, resolveCover, firstNonEmptyCover } from '../coverImageModel.mjs';
+  matchSearchCover, resolveCoverByTitleSearch, resolveCover, firstNonEmptyCover,
+  titlePlaceholderHue, titlePlaceholderInitial } from '../coverImageModel.mjs';
 
 test('byteimg .image covers are rewritten to .jpeg, other URLs pass through', () => {
   assert.equal(
@@ -318,4 +319,19 @@ test('resolveCover caps a stalled mirror detail instead of waiting for it', asyn
     '');
   assert.ok(Date.now() - started < 500, 'a stalled mirror detail must time out instead of hanging');
   clearMirrorCoverCache();
+});
+
+test('空封面占位：同剧同色相、首字跳过开括号（v1.0.1）', () => {
+  const title = '谁说没灵根不能修仙的？之无灵证道第二十三季';
+  const hue = titlePlaceholderHue(title);
+  assert.ok(Number.isInteger(hue) && hue >= 0 && hue < 360);
+  assert.equal(titlePlaceholderHue(title), hue, '同一部剧永远同一色相');
+  assert.notEqual(titlePlaceholderHue('另一部剧第一季'), hue, '不同剧大概率不同色（哈希区分）');
+  assert.equal(titlePlaceholderInitial(title), '谁');
+  assert.equal(titlePlaceholderInitial('《谁说没灵根》'), '谁', '跳过书名号');
+  assert.equal(titlePlaceholderInitial('  第二季  '), '第');
+  assert.equal(titlePlaceholderHue(''), null);
+  assert.equal(titlePlaceholderHue(null), null);
+  assert.equal(titlePlaceholderInitial(''), '');
+  assert.equal(titlePlaceholderInitial('   '), '');
 });

@@ -73,6 +73,8 @@ export default function WatchHistory({ active = true, onNavigate }) {
     if (!seriesId || !url) return;
     setRows(current => current.map(item => String(item.series_id) === String(seriesId) && !item.cover
       ? { ...item, cover: url } : item));
+    // 观看记录回填时也写回剧库（v1.0.1）：只写行内内存不够，重启后剧库又变白。
+    window.electronAPI.updateSeriesCover?.(seriesId, url)?.catch(() => {});
     window.electronAPI.updateWatchHistoryCover?.(seriesId, url)?.catch(() => {});
   };
 

@@ -300,6 +300,10 @@ test('getCover：字节已缓存时返回本地 file:// 地址', async () => {
   assert.equal(second.fromCache, true);
   assert.ok(second.cover.startsWith('file://'));
   assert.equal(second.localFile, dl.localFile);
+  // v1.0.1 写回用：字节已缓存时 cover 是 file://，remoteCover 仍是远端 https，
+  // registry 只存 remoteCover（file:// 换数据目录就失效）。
+  assert.ok(second.remoteCover.startsWith('https://'));
+  assert.equal(second.remoteCover, first.cover);
 });
 
 test('getCoverCacheStats 与 clearCoverCache', async () => {

@@ -711,9 +711,10 @@ async function firstNonEmpty(jobs) {
  * @param {function} [options.searchApp] 注入的 App 搜索（测试用）
  * @param {function} [options.getPublicDetails] 注入的镜像详情页（测试用）
  * @param {function} [options.searchHongguo] 注入的镜像搜索（测试用）
- * @returns {Promise<{cover: string, localFile: string, source: string, fromCache: boolean}>}
+ * @returns {Promise<{cover: string, remoteCover: string, localFile: string, source: string, fromCache: boolean}>}
  *   cover：可直接给 <img src> 的地址（本地 file:// 优先，否则远端 https；
- *   空字符串 = 没拿到，UI 显示占位图）；localFile：磁盘字节缓存路径（无则 ''）；
+ *   空字符串 = 没拿到，UI 显示占位图）；remoteCover：远端 https 地址（写回剧库用，
+ *   字节已缓存时 cover 是 file://，registry 只存这个）；localFile：磁盘字节缓存路径（无则 ''）；
  *   source：'cache' | 'app-search' | 'mirror-detail' | 'stored-cover' | 'mirror-search' | ''；
  *   fromCache：是否命中磁盘 URL 缓存。
  */
@@ -762,6 +763,9 @@ async function getCover(seriesId, options = {}) {
     }
     const result = {
       cover: localFile ? pathToFileURL(localFile).href : (cover || ''),
+      // 远端地址（写回剧库用）：字节已缓存时 cover 是本机 file://，换数据目录就失效，
+      // registry 只存这个远端 https 地址；没解析到时 ''。
+      remoteCover: cover || '',
       localFile,
       source: source || '',
       fromCache: !!fromCache,

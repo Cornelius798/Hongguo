@@ -2236,6 +2236,26 @@ ipcMain.handle('remove-series', async (event, seriesId) => {
   return { success: true };
 });
 
+// 封面写回剧库（v1.0.1）：解析到的封面只写 React 内存 + 观看记录是不够的，
+// 切走/重启后剧库又变白。渲染层 persistLibraryCover / persistCover 调这个
+// IPC 把远端 https 封面写进 seriesRegistry 并落盘，下次打开直接有图。
+// 只接受远端 https 地址（file:// 是本机字节缓存路径，换数据目录就失效，
+// 由调用方或回填改传 remoteCover）；.heic 拒绝；空地址绝不冲掉已有好封面。
+ipcMain.handle('update-series-cover', async (event, seriesId, cover) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return { success: false, error: 'Window unavailable' };
+  const sid = String(seriesId || '');
+  const url = typeof cover === 'string' ? cover : '';
+  if (!/^\d{6,30}$/.test(sid) || !/^https:\/\//i.test(url) || /\.heic($|[?#])/i.test(url)) {
+    return { success: false, error: '封面地址无效' };
+  }
+  const entry = seriesRegistry.find((item) => String(item.series_id) === sid);
+  if (!entry) return { success: false, error: '未找到这部剧' };
+  if (entry.cover === url) return { success: true, updated: false };
+  entry.cover = url;
+  saveSeriesRegistry();
+  return { success: true, updated: true };
+});
+
 /** 保留播放与文件索引，仅从可恢复的列表中永久移除。 */
 ipcMain.handle('forget-series', async (_event, seriesId, options = {}) => {
   try {
@@ -3130,9 +3150,46 @@ function getSeriesView(seriesId) {
   return job;
 }
 
+// 封面回填（v1.0.1）：registry 封面为空时解析一次并落库，否则打开详情页也拿不到图。
+// 不阻塞详情页：最多等 8 秒（缓存命中即时、App 搜索通常 2–4 秒）；超时后解析
+// 继续在后台跑，拿到封面仍落库，下次打开直接有图。同一部剧同时只回填一次。
+const coverBackfillPending = new Set();
+function backfillSeriesCover(seriesId, seriesTitle, episodeCount) {
+  const sid = String(seriesId || '');
+  if (!sid || coverBackfillPending.has(sid)) return null;
+  const entry = seriesRegistry.find((s) => String(s.series_id) === sid);
+  if (!entry || entry.cover) return null;
+  coverBackfillPending.add(sid);
+  const job = (async () => {
+    try {
+      const result = await coverResolver.getCover(sid, { title: seriesTitle, episodeCount });
+      // 只存远端 https 地址（cover 可能是本机 file://，remoteCover 才是远端）。
+      const cover = typeof result?.remoteCover === 'string' && result.remoteCover
+        ? result.remoteCover : (typeof result?.cover === 'string' ? result.cover : '');
+      if (!/^https:\/\//i.test(cover) || /\.heic($|[?#])/i.test(cover)) return null;
+      const current = seriesRegistry.find((s) => String(s.series_id) === sid);
+      if (!current || current.cover) return null; // 已有好封面，不覆盖
+      current.cover = cover;
+      saveSeriesRegistry();
+      return cover;
+    } catch (_) {
+      return null;
+    } finally {
+      coverBackfillPending.delete(sid);
+    }
+  })();
+  return job;
+}
+
 async function seriesEpisodesData(seriesId, { withUrls = true } = {}) {
   const view = await getSeriesView(seriesId);
   const { entry, seriesTitle, baseEpisodes, scan } = view;
+  // registry 封面为空时回填一次（只对红果数字 id）：8 秒内拿到就随详情一起返回，
+  // 超时也不阻塞详情页，后台拿到仍落库。
+  if (!entry?.cover && /^\d{6,30}$/.test(String(seriesId))) {
+    const job = backfillSeriesCover(seriesId, seriesTitle, baseEpisodes.length);
+    if (job) await Promise.race([job, new Promise((resolve) => setTimeout(() => resolve(null), 8000))]).catch(() => null);
+  }
   const tasks = downloadTasks.filter(task => task.hongguoInfo && String(task.hongguoInfo.series_id) === seriesId);
   const taskByIndex = new Map();
   for (const task of tasks) {

@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getCover: (seriesId, options) => ipcRenderer.invoke('get-cover', seriesId, options),
   evictCover: (seriesId, url, options) => ipcRenderer.invoke('evict-cover', seriesId, url, options),
   updateWatchHistoryCover: (seriesId, cover) => ipcRenderer.invoke('update-watch-history-cover', seriesId, cover),
+  // v1.0.1：封面写回剧库（seriesRegistry），与上面观看记录回填分开。
+  updateSeriesCover: (seriesId, cover) => ipcRenderer.invoke('update-series-cover', seriesId, cover),
   getEpisodeComments: options => ipcRenderer.invoke('get-episode-comments', options),
   getEpisodeDanmaku: options => ipcRenderer.invoke('get-episode-danmaku', options),
   onTextExportDone: cb => {

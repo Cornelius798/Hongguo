@@ -434,10 +434,13 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
   }, []);
 
   // 剧库封面回填：镜像封面补上后立刻换图并写回剧集档案持久化，下次打开直接有图。
+  // 只写内存不够：同时调 update-series-cover 写回 seriesRegistry 并落盘
+  // （切走/重启后剧库不又变白），再调 updateWatchHistoryCover 写观看记录。
   const persistLibraryCover = useCallback((seriesId, url) => {
     if (!seriesId || !url) return;
     setSeriesList(current => current.map(item => String(item.series_id) === String(seriesId) && !item.cover
       ? { ...item, cover: url } : item));
+    window.electronAPI.updateSeriesCover?.(seriesId, url)?.catch(() => {});
     window.electronAPI.updateWatchHistoryCover?.(seriesId, url)?.catch(() => {});
   }, []);
 
@@ -454,6 +457,11 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
     }
     setDetailError('');
     setDetail(res.data);
+    // 详情拿到封面时也落库（有就存）：主进程回填可能已写过，这里再写一次无害
+    // （同地址返回 updated:false），兜住详情数据带封面但 registry 仍空的情况。
+    if (typeof res.data?.cover === 'string' && res.data.cover) {
+      window.electronAPI.updateSeriesCover?.(seriesId, res.data.cover)?.catch(() => {});
+    }
     return res.data;
   }, []);
 
