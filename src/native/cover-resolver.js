@@ -218,7 +218,7 @@ function coverCandidates(url, size = 'card') {
 
 // 严格匹配：剧名 + 季号 + 集数三者全相等才算匹配；0 个或多个不同封面都算含糊，返回空。
 // 绝不放宽——错封面比没封面更糟。
-function matchSearchCover(results, { title, episodeCount } = {}) {
+function matchSearchCover(results, { title, episodeCount, allowLoose = false } = {}) {
   const list = Array.isArray(results) ? results : [];
   const wantBase = normalizeTitleBase(seasonlessTitle(title));
   if (!wantBase) return '';
@@ -236,7 +236,24 @@ function matchSearchCover(results, { title, episodeCount } = {}) {
     const cover = toDisplayCover(typeof item?.cover === 'string' ? item.cover : '');
     if (isUsableCover(cover)) covers.add(cover);
   }
-  return covers.size === 1 ? [...covers][0] : '';
+  if (covers.size === 1) return [...covers][0];
+  if (!allowLoose) return '';
+  // 严格匹配失败时的宽松兜底：同一部剧（剧名基名相同），季号相同或集数相同，
+  // 且封面唯一时才采用——多季剧的海报通常共用同一套主视觉，空封面比同剧海报更糟。
+  const loose = new Set();
+  for (const item of list) {
+    const itemTitle = typeof item?.series_title === 'string' ? item.series_title : '';
+    if (!itemTitle) continue;
+    if (normalizeTitleBase(seasonlessTitle(itemTitle)) !== wantBase) continue;
+    const itemSeason = parseSeasonNumber(itemTitle);
+    const count = Number(item?.episode_count) || 0;
+    const seasonHit = wantSeason !== null && itemSeason === wantSeason;
+    const countHit = wantCount > 0 && count === wantCount;
+    if (!seasonHit && !countHit) continue;
+    const cover = toDisplayCover(typeof item?.cover === 'string' ? item.cover : '');
+    if (isUsableCover(cover)) loose.add(cover);
+  }
+  return loose.size === 1 ? [...loose][0] : '';
 }
 
 // ---- 图片字节判定（魔数，不信 Content-Type） ----
@@ -606,7 +623,7 @@ const APP_SEARCH_MAX_PAGES = 5; // 对齐镜像搜索的 5 页：多季剧后几
 // App 标题搜索（严格匹配）：完整剧名先查，翻页找；搜不到再去掉季号用剧名
 // 主体兜底一遍。匹配始终按原季号 + 原集数严格比对，绝不贴错季。
 // 只在“完全搜不到”时多一次请求；单页失败即停，不把整路拖死。
-async function resolveViaAppSearch(title, episodeCount, { searchApp, deadline } = {}) {
+async function resolveViaAppSearch(title, episodeCount, { searchApp, deadline, allowLoose = false } = {}) {
   const fetch = typeof searchApp === 'function'
     ? searchApp
     : (kw, opts) => require('./hongguo-app-search').searchApp(kw, opts);
@@ -622,7 +639,7 @@ async function resolveViaAppSearch(title, episodeCount, { searchApp, deadline } 
       } catch (_) {
         break;
       }
-      const cover = matchSearchCover(response?.results || [], { title, episodeCount });
+      const cover = matchSearchCover(response?.results || [], { title, episodeCount, allowLoose });
       if (cover) return { cover, source: 'app-search' };
       if (response?.hasMore !== true) break;
       const next = response?.cursor;
@@ -647,7 +664,7 @@ async function resolveViaMirrorDetail(seriesId, { getPublicDetails } = {}) {
 
 // 镜像标题搜索（严格匹配）：完整剧名先翻（最多 5 页），搜不到再去掉季号用
 // 剧名主体翻一遍；匹配始终按原季号 + 原集数严格比对，绝不贴错季。
-async function resolveViaMirrorSearch(title, episodeCount, { searchHongguo, deadline } = {}) {
+async function resolveViaMirrorSearch(title, episodeCount, { searchHongguo, deadline, allowLoose = false } = {}) {
   const fetch = typeof searchHongguo === 'function'
     ? searchHongguo
     : (kw, opts) => require('./hongguo-search').searchHongguo(kw, opts);
@@ -665,7 +682,7 @@ async function resolveViaMirrorSearch(title, episodeCount, { searchHongguo, dead
       } catch (_) {
         break;
       }
-      const cover = matchSearchCover(response?.results || [], { title, episodeCount });
+      const cover = matchSearchCover(response?.results || [], { title, episodeCount, allowLoose });
       if (cover) return { cover, source: 'mirror-search' };
       if (!response?.hasMore) break;
     }
@@ -792,7 +809,7 @@ async function getCover(seriesId, options = {}) {
       jobs.push((async () => {
         const t0 = Date.now();
         try {
-          const r = await resolveViaAppSearch(title, episodeCount, { searchApp: options?.searchApp, deadline });
+          const r = await resolveViaAppSearch(title, episodeCount, { searchApp: options?.searchApp, deadline, allowLoose: options?.allowLoose === true });
           attempts.push({ route: 'app-search', status: r ? 'ok' : 'no-match', elapsed_ms: Date.now() - t0 });
           return r;
         } catch (error) {
@@ -835,7 +852,7 @@ async function getCover(seriesId, options = {}) {
     if (!resolved && title) {
       const t0 = Date.now();
       try {
-        resolved = await resolveViaMirrorSearch(title, episodeCount, { searchHongguo: options?.searchHongguo, deadline: Date.now() + MIRROR_SEARCH_BUDGET_MS });
+        resolved = await resolveViaMirrorSearch(title, episodeCount, { searchHongguo: options?.searchHongguo, deadline: Date.now() + MIRROR_SEARCH_BUDGET_MS, allowLoose: options?.allowLoose === true });
         attempts.push({ route: 'mirror-search', status: resolved ? 'ok' : 'no-match', elapsed_ms: Date.now() - t0 });
       } catch (error) {
         attempts.push({ route: 'mirror-search', status: 'error', elapsed_ms: Date.now() - t0, error: error?.code || 'ERROR' });
