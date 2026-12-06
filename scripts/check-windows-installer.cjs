@@ -17,14 +17,14 @@ const previousRelease = {
 // release of this line, so there is no previous release to upgrade from;
 // the semver.gt upgrade check below is skipped for the restart and
 // previousRelease above is kept only for the Windows CI upgrade test.
-// Current release is 1.0.2: bump the pin below on every version bump.
+// Current release is 1.0.3: bump the pin below on every version bump.
 
 function checkConfig() {
   const lock = require('../package-lock.json');
   // Version restart at 1.0.0: no previous release in this line to upgrade from.
   // (The old semver.gt check against previousRelease does not apply to a restart.)
   // Pin the current release below; bump it on every version bump.
-  assert.equal(pkg.version, '1.0.2', 'Current release must be 1.0.2');
+  assert.equal(pkg.version, '1.0.3', 'Current release must be 1.0.3');
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[''].version, pkg.version);
   assert.equal(pkg.dependencies['electron-updater'], '6.8.9');
