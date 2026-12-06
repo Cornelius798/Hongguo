@@ -71,7 +71,7 @@ function CoverImage({ seriesId, cover, alt = '', eager = false, className = '', 
   const resolveAnyCover = useCallback((force) => {
     const excluded = [...failedUrlsRef.current];
     if (hasCoverIpc()) {
-      return requestCoverViaIpc(sid, { title, episodeCount, size, excludeUrls: excluded, storedCover: cover || '', allowLoose: true });
+      return requestCoverViaIpc(sid, { title, episodeCount, size, excludeUrls: excluded, storedCover: cover || '' });
     }
     return resolveCover(sid, { title, episodeCount, force, excludeUrls: excluded });
   }, [sid, title, episodeCount, size, cover]);
